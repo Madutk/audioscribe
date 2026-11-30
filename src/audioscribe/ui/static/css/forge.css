@@ -1,0 +1,62 @@
+/* AudioScribe – Forge (REQ-17): eigenes Fenster. Baut auf den Tokens und Bausteinen aus style.css auf;
+   keine eigenen Farben. */
+
+body.forge { min-height: 100vh; }
+.forge-ort { color: var(--fg-muted); font: 12px/1.4 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.forge-main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--s4); align-items: start;
+              padding: var(--s4) var(--s5) var(--s5); max-width: 1500px; margin: 0 auto; }
+.forge-links { display: grid; gap: var(--s4); min-width: 0; }
+.forge-main:not(:has(#fGespraech:not([hidden]))) { grid-template-columns: minmax(0, 640px); justify-content: center; }
+@media (max-width: 900px) { .forge-main { grid-template-columns: minmax(0, 1fr); padding: var(--s3) 16px var(--s4); } }
+
+.forge .card h2 { font-size: 14px; font-weight: 600; }
+.forge-knoepfe { flex-wrap: wrap; margin-top: var(--s3); }
+.forge-mono, .forge input.forge-mono { font: 13px/1.5 var(--mono); }
+textarea.forge-kurz { min-height: 76px; }
+
+/* Startbefehle: Befehlszeile, Adresse, Fundstelle, Streichen */
+.forge-befehl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px var(--s2); align-items: center;
+                padding: var(--s2) 0; border-top: 1px solid var(--border); }
+.forge-befehl:first-child { border-top: 0; padding-top: 0; }
+.forge-befehl .forge-fund { grid-column: 1 / -1; display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
+.forge-befehl .forge-fund input { flex: 1 1 200px; font-size: 12px; padding: 5px 8px; }
+.forge-befehl .forge-fund span { color: var(--fg-faint); font-size: 12px; }
+
+/* Verlauf */
+.forge-gespraech { display: flex; flex-direction: column; min-width: 0; }
+.forge-verlauf { display: flex; flex-direction: column; gap: var(--s3); max-height: 58vh; overflow-y: auto; margin-bottom: var(--s3);
+                 padding-right: 4px; overscroll-behavior: contain; }
+.forge-verlauf:empty::before { content: attr(data-leer); color: var(--fg-faint); font-size: 13px; padding: var(--s3) 0; }
+.forge-nachricht { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); padding: var(--s3); }
+.forge-nachricht > header { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; font-size: 12px; color: var(--fg-muted); }
+.forge-nachricht > header code { font: 12px var(--mono); }
+.forge-du { margin: var(--s2) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-weight: 500; max-height: 11em; overflow-y: auto; }
+.forge-antwort { margin: var(--s2) 0 0; padding: var(--s2) var(--s3); border-left: 3px solid var(--accent); background: var(--surface);
+                 border-radius: 0 var(--radius-sm) var(--radius-sm) 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.forge-zeilen { margin: var(--s2) 0; font: 12px/1.5 var(--mono); color: var(--fg-muted); overflow-wrap: anywhere; }
+.forge-zeilen div.verweigert { color: var(--err); }
+.forge-zeilen div.fehler { color: var(--err); }
+.forge-fakten { margin: var(--s2) 0 0; font-size: 12px; color: var(--fg-muted); overflow-wrap: anywhere; }
+.forge-fakten code { font: 12px var(--mono); color: var(--fg); }
+.forge-grund { margin: var(--s2) 0 0; font-size: 13px; color: var(--warn); }
+.forge-nachricht .row { margin-top: var(--s2); }
+
+/* Standbilder der Sitzung */
+.forge-bilder { margin-bottom: var(--s3); }
+.forge-bildreihe { display: flex; gap: var(--s2); flex-wrap: wrap; margin-top: 6px; }
+.forge-bild { position: relative; width: 112px; padding: 0; min-height: 0; border: 2px solid var(--accent); border-radius: var(--radius-sm);
+              background: var(--surface-2); overflow: hidden; color: var(--fg); display: block; }
+.forge-bild:hover { background: var(--surface-2); }
+.forge-bild img { display: block; width: 100%; height: 64px; object-fit: cover; }
+.forge-bild span { display: block; font-size: 11px; padding: 2px 4px; font-weight: 500; }
+.forge-bild[aria-pressed="false"] { border-color: var(--border); }
+.forge-bild[aria-pressed="false"] img { opacity: .4; filter: grayscale(1); }
+.forge-bild[aria-pressed="false"] span { color: var(--fg-faint); }
+
+/* Play */
+.forge-adresse { display: inline-flex; align-items: center; gap: 6px; font: 13px var(--mono); color: var(--accent); }
+.forge-ausgabe { margin: var(--s3) 0 var(--s2); padding: var(--s3); max-height: 320px; overflow: auto; background: var(--code-bg);
+                 border: 1px solid var(--border); border-radius: var(--radius-sm); font: 12px/1.5 var(--mono); white-space: pre-wrap;
+                 overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: reduce) { .forge .badge.laeuft::before { animation: none; } }

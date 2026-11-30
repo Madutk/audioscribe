@@ -42,6 +42,7 @@ from audioscribe.ui import browse, dialog_nativ, jobs, state
 from audioscribe.ui import kontext as kontext_modul
 from audioscribe.ui import sofort as sofort_modul
 from audioscribe.ui.einarbeitung import Warteschlange
+from audioscribe.ui.forge import Forge, haenge_routen_an
 from audioscribe.ui.runner import AnalyseRunner, BatchRunner, LiveRunner
 from audioscribe.verbrauch import QUELLE_MITDENKER, QUELLE_SOUFFLEUR, Zaehler
 
@@ -232,6 +233,8 @@ def create_app():
         # Laufender Agent endet mit dem Server; der Auftrag bleibt "laeuft" und wird beim
         # naechsten Start in derselben Claude-Sitzung fortgesetzt.
         wiki_jobs.beende()
+        # Forge (REQ-17): laufende Kindprozesse (Agent, Startbefehl) enden mit dem Server.
+        forge.beende()
 
     app = FastAPI(title="AudioScribe UI", lifespan=_lebenszyklus)
     app.state.wiki_jobs = wiki_jobs
@@ -239,6 +242,16 @@ def create_app():
     analyse = AnalyseRunner(zaehler=zaehler)
     live = LiveRunner()
     kontext = kontext_modul.Kontext()
+    # Forge (REQ-17, ui/forge.py): eigener Zustand, eigene Sperre. Von der Live-Sitzung liest es
+    # nur den Ordner der laufenden Sitzung (Standbilder).
+    forge = Forge(
+        state.state_path().parent / "forge",
+        zaehler=zaehler,
+        live_sitzung=lambda: live.session_dir() if live.laeuft() else None,
+        starten=not variante.aktiv(),
+    )
+    app.state.forge = forge
+    haenge_routen_an(app, forge)
     # Verknuepfung "Sofort aufnehmen" (ui/sofort.py): Stand des automatischen Starts fuer die
     # Live-Ansicht - laeuft | gestartet | fehler; None, sobald der Nutzer selbst handelt.
     sofort: dict = {"status": None, "fehler": None}
@@ -248,8 +261,10 @@ def create_app():
         """cloud-compliant: die KI-Analyse (Claude Agent SDK) ist nicht erreichbar. Die Liste der
         Sitzungen (``sources``) bleibt - die Nachbereitung legt damit ohne KI ins Wiki ab."""
         pfad = request.url.path
-        gesperrt = (pfad.startswith("/api/agent/") and pfad != "/api/agent/sources") or pfad.startswith(
-            ("/api/wiki/einarbeiten", "/api/wiki/einarbeitung")
+        gesperrt = (
+            (pfad.startswith("/api/agent/") and pfad != "/api/agent/sources")
+            or pfad.startswith(("/api/wiki/einarbeiten", "/api/wiki/einarbeitung", "/api/forge/"))
+            or pfad == "/forge"  # Forge (REQ-17) braucht Claude - in cloud-compliant gibt es es nicht
         )
         if variante.aktiv() and gesperrt:
             return JSONResponse({"detail": variante.hinweis_analyse()}, status_code=404)
@@ -524,6 +539,11 @@ def create_app():
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
         return inject_theme((_STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+
+    @app.get("/forge", response_class=HTMLResponse)
+    def forge_seite() -> str:
+        """Forge (REQ-17): eigenes Browserfenster neben der Hauptoberflaeche."""
+        return inject_theme((_STATIC_DIR / "forge.html").read_text(encoding="utf-8"))
 
     # Nur Stylesheets und Skripte aus static/ (samt js/, css/) - kein Verzeichnis-Mount, und
     # der aufgeloeste Pfad muss unter static/ bleiben. no-cache: der Browser fragt per ETag

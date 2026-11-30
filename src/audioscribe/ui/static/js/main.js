@@ -63,6 +63,13 @@ $('themeToggle').onclick = () => {
   post('/api/state', { theme: next }).catch(() => {});
 };
 
+// --- Forge (REQ-17) ---------------------------------------------------------------------
+// Eigenes Browserfenster auf einer eigenen Adresse; ein zweiter Klick holt dasselbe Fenster nach vorn.
+$('forgeOeffnen').onclick = () => {
+  const fenster = window.open('/forge', 'audioscribe-forge', 'popup,width=1320,height=900');
+  if (fenster) fenster.focus();
+};
+
 // --- Kopf -------------------------------------------------------------------------------
 
 const CTX = {

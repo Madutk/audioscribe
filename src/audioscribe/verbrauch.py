@@ -22,7 +22,8 @@ QUELLE_SOUFFLEUR = "souffleur"
 QUELLE_ANALYSE = "analyse"
 QUELLE_WIKI = "wiki"  # Einarbeiten ins LLM-Wiki (ui/einarbeitung.py)
 QUELLE_MITDENKER = "mitdenker"  # zweite Spur des Souffleurs (souffleur/mitdenker.py)
-QUELLEN: tuple[str, ...] = (QUELLE_SOUFFLEUR, QUELLE_ANALYSE, QUELLE_WIKI, QUELLE_MITDENKER)
+QUELLE_FORGE = "forge"  # Agentenläufe von Forge: Einlesen und Nachrichten (ui/forge.py)
+QUELLEN: tuple[str, ...] = (QUELLE_SOUFFLEUR, QUELLE_ANALYSE, QUELLE_WIKI, QUELLE_MITDENKER, QUELLE_FORGE)
 
 _TOKEN_FELDER = ("eingabe", "ausgabe", "cache_lesen", "cache_schreiben")
 # Feldnamen des Dienstes: je Aufruf (``usage``) und je Modell (``model_usage``).
