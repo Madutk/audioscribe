@@ -435,6 +435,15 @@
           <button class="icon-btn" type="button" id="liveLeitfadenLeeren" hidden aria-label="Vorbereitung entfernen" title="Vorbereitung entfernen"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
         <datalist id="liveLeitfadenListe"></datalist>
         <p class="hint" id="liveLeitfadenHint">Checkliste für den Souffleur: jeder Punkt beginnt mit „- [ ]“, unter einer Überschrift „Muss …“ ist er Pflicht.</p></div>
+      <!-- Forge-Modus (REQ-18): Einschalten fragt nach dem Ordner des Code-Projekts; gemerkt wird der Schalter nicht -->
+      <div class="field forge-schalter" id="liveForgeBox" data-ohne="cloud-compliant">
+        <div class="forge-schalter-zeile">
+          <label class="switch" title="Forge-Modus: sammelt im Gespräch Änderungswünsche für ein Code-Projekt"><input type="checkbox" id="liveForge" /><span>Forge</span></label>
+          <span class="forge-schalter-projekt" id="liveForgeProjekt" translate="no"></span>
+        </div>
+        <p class="hint" id="liveForgeHint">Der Souffleur sammelt im Gespräch Änderungswünsche für ein Code-Projekt. „Build“ in der Souffleur-Karte zeigt sie, „Run“ übergibt sie an Forge.</p>
+        <p class="err" id="liveForgeErr" role="alert"></p>
+      </div>
     </div>
 
     <div class="card">
@@ -597,6 +606,23 @@
         <label class="sf-mitdenken" id="souffleurMitdenkenWahl" title="Die KI denkt alle ein bis zwei Minuten mit: bestätigt Aussagen aus dem Wiki, denkt Ideen weiter, hält Erkenntnisse fest"><input type="checkbox" id="souffleurMitdenkenOn" />Mitdenken</label>
       </div>
       <div class="err" id="souffleurErr"></div>
+      <!-- Forge-Modus (REQ-18): feste Zeile ausserhalb der Scrollflaeche - Projekt, Zaehler, „Build“; nur im Forge-Modus im Bild -->
+      <div class="sf-forge" id="souffleurForge" data-ohne="cloud-compliant" hidden>
+        <div class="sf-forge-kopf">
+          <span class="tag forge" translate="no">Forge</span>
+          <b class="sf-forge-projekt" id="sfForgeProjekt" translate="no"></b>
+          <span class="sf-forge-zahl" id="sfForgeZahl"></span>
+          <span class="spacer"></span>
+          <button class="ghost sm" type="button" id="sfForgeZurueck" hidden>Zurück</button>
+          <button class="secondary sm" type="button" id="sfForgeBuild" disabled>Build</button>
+          <button class="start danger sm" type="button" id="sfForgeStop" hidden><svg class="ic" aria-hidden="true"><use href="#i-square"/></svg><span id="sfForgeStopLabel">Stop</span></button>
+        </div>
+        <p class="hint sf-forge-hinweis" id="sfForgeHinweis" hidden></p>
+        <ol class="sf-forge-liste" id="sfForgeListe" aria-label="Paket für den Build" hidden></ol>
+        <p class="hint sf-forge-warten" id="sfForgeWarten" hidden></p>
+        <p class="err" id="sfForgeErr"></p>
+        <div class="sf-forge-ergebnis" id="sfForgeErgebnis" hidden></div>
+      </div>
 
       <!-- Einzige Scrollflaeche der Karte: Essenz, Leitfaden (Fokus), Hinweis-Strom, offene Punkte -->
       <div class="sf-body" id="souffleurBody">

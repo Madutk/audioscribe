@@ -421,12 +421,15 @@ class ForgeModus:
             ergebnis = dict(self._ergebnis) if self._ergebnis is not None else None
             grund = self._grund
         kurz = self.forge.kurzstand()
+        alle = self.speicher.alle()
         block: dict = {
             "an": True,
             "ordner": projekt,
             "projekt": Path(projekt).name if projekt else "",
             "zustand": zustand,
-            "offen": len(self.speicher.offene()),
+            "offen": sum(1 for w in alle if w.zustand == wm.OFFEN),
+            # Transkript-Zeilen, zu denen es schon einen Wunsch gibt - „an Forge“ ist dort erledigt.
+            "zeilen": sorted({z.segment_id for w in alle for z in w.zitate}),
             "gesperrt": self._laeuft(),
             "forge": kurz,
             "sammeln": (souffleur_status or {}).get("forge") if self._laeuft() else None,

@@ -1883,3 +1883,81 @@ def test_bf_live_status_ohne_verzoegerung_und_der_souffleur_arbeitet_weiter(srv)
     block = srv.live()["forge_modus"]
     assert block["zustand"] == "sammelt" and block["ergebnis"]["zustand"] == "abgebrochen"
     assert git(p, "status", "--porcelain") == "" and git(p, "log", "--format=%s") == "C0"
+
+
+# =============================================================================================
+# Oberfläche: Struktur von HTML, Stylesheet und Skripten (ohne Browser)
+# =============================================================================================
+
+
+def _text(name: str) -> str:
+    return (STATIC / name).read_text(encoding="utf-8")
+
+
+def test_bc_zeile_zwischen_fehlerzeile_und_scrollflaeche_auch_ausgekoppelt():
+    html = _text("index.html")
+    zeile = html.index('id="souffleurForge"')
+    assert html.index('id="souffleurErr"') < zeile < html.index('id="souffleurBody"')  # außerhalb der Scrollfläche
+    anfang = html[html.rindex("<div", 0, zeile) : zeile + 120]
+    assert 'data-ohne="cloud-compliant"' in anfang and " hidden" in anfang  # ohne Forge-Modus nicht im Bild
+    karte = html[html.index('<div class="card souffleur" id="souffleur">') : html.index('id="souffleurBody"')]
+    for kennung in ("sfForgeProjekt", "sfForgeZahl", "sfForgeBuild", "sfForgeZurueck", "sfForgeStop", "sfForgeListe"):
+        assert f'id="{kennung}"' in karte, kennung
+    assert ">Build</button>" in karte
+    css = _text("style.css") + _text("css/shell.css")
+    # Die Karte ist eine Flex-Spalte; die Zeile schrumpft nicht und scrollt nicht mit.
+    assert ".sf-forge { flex: none;" in css
+    # Im ausgekoppelten Fenster blendet keine Regel sie aus.
+    for regel in __import__("re").findall(r"([^{}]*)\{([^{}]*)\}", css):
+        if "body.pip" in regel[0] and "display: none" in regel[1]:
+            assert "sf-forge" not in regel[0] and "souffleurForge" not in regel[0], regel[0]
+    # Das ausgekoppelte Fenster verschiebt die ganze Karte - die Zeile wandert mit.
+    assert "doc.body.append(karte)" in _text("js/souffleur-pip.js")
+
+
+def test_schalter_in_der_sitzungsvorbereitung_und_verdrahtung():
+    html = _text("index.html")
+    karte = html[html.index('id="liveSessionCard"') :]
+    karte = karte[: karte.index('<div class="card">')]
+    assert 'id="liveForge"' in karte and 'id="liveForgeProjekt"' in karte and 'id="liveForgeErr"' in karte
+    feld = karte[karte.index('id="liveForgeBox"') - 40 : karte.index('id="liveForgeBox"') + 60]
+    assert 'data-ohne="cloud-compliant"' in feld  # in cloud-compliant gibt es den Schalter nicht
+    js = _text("js/forge-modus.js")
+    assert (
+        "pickFolder(" in js and "import { askConfirm, pickFolder } from './dialoge.js'" in js
+    )  # derselbe Ordnerdialog
+    assert "if (!ordner) return;" in js  # Abbruch lässt den Schalter aus
+    assert "err.data.frage === 'loesen'" in js and "askConfirm(" in js and "loesen: true" in js  # erst nach Ja
+    assert "$('liveForgeErr').textContent = err.message" in js  # der Grund steht daneben
+    for route in ("/api/forge/modus", "/api/forge/wunsch", "/api/forge/build/vorschau", "/api/forge/build/run"):
+        assert route in js, route
+    assert "/api/forge/build/zurueck" in js and "/api/forge/build/streichen" in js and "/api/forge/stop" in js
+    assert "{ fassung: gezeigt }" in js  # gebaut wird nur die Fassung, die in der Zeile steht
+    assert "tr('Wirklich stoppen?')" in js and "setTimeout(entschaerfe, 3000)" in js  # wie pipStop
+    assert "setInterval" not in js and js.count("setTimeout") == 1  # kein Zeitablauf löst etwas aus
+    live = _text("js/live.js")
+    assert "forge: forgeAn()" in live and "renderForgeModus(s);" in live and "forgeKnopf(el, ev.id);" in live
+    teil = live[live.index("if (ev.type === 'segment') {") : live.index("} else if (ev.type === 'shot')")]
+    assert "forgeKnopf(el, ev.id)" in teil  # nur fertige Zeilen - Vorschauzeilen entstehen woanders
+    css = _text("style.css")
+    assert ".seg .an-forge { display: none;" in css and "body.forge-modus .seg:not(.partial) .an-forge" in css
+
+
+def test_forge_fenster_zeigt_bestandsbild_paket_und_build():
+    html, js = _text("forge.html"), _text("js/forge.js")
+    for kennung in (
+        "fBestand",
+        "fKann",
+        "fAufbau",
+        "fAnforderungen",
+        "fBestandGekuerzt",
+        "fNeuEinlesen",
+        "fLoesenAlles",
+    ):
+        assert f'id="{kennung}"' in html, kennung
+    assert 'id="fPaket"' in html and 'id="fPaketBilder"' in html
+    assert "/api/forge/einlesen" in js and "aufgehobenes: $('fLoesenAlles').checked" in js
+    assert "/api/forge/modus" in js and "/api/forge/build/bild" in js
+    assert "/api/forge/build/run" not in js  # das Forge-Fenster bekommt keinen zweiten Auslöser für das Paket
+    assert "n.build" in js and "tr('Build')" in js  # Kennzeichen „Build“ im Verlauf
+    assert "bestandsbild: bestandVon(bild)" in js  # berichtigen über „aendern“

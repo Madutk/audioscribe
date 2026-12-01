@@ -670,3 +670,45 @@ body.pip .pip-bar { display: flex; align-items: center; gap: var(--s2); margin: 
   .bar.wait > i { width: 100% !important; opacity: .35; margin: 0; }
 }
 
+
+/* Forge-Modus (REQ-18): Schalter in der Sitzungsvorbereitung, feste Zeile in der Souffleur-Karte, „an Forge“ an der Zeile */
+.forge-schalter-zeile { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.forge-schalter-zeile .switch { font-size: 13px; font-weight: 500; color: var(--fg); }
+.forge-schalter-zeile .switch input { flex: none; }
+.forge-schalter-zeile .switch { flex: none; gap: 8px; }
+.forge-schalter-projekt { font: 12px/1.4 var(--mono); color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.forge-schalter .err:empty { display: none; }
+.tag.forge { display: inline-flex; align-items: center; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: var(--radius-pill);
+             background: var(--accent-soft); color: var(--accent-hover); flex: none; }
+.sf-forge { flex: none; margin: 0 0 var(--s3); padding: var(--s2) var(--s3); border: 1px solid var(--border); border-radius: var(--radius-sm);
+            background: var(--surface-2); }
+.sf-forge[hidden] { display: none; }
+.sf-forge-kopf { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.sf-forge-projekt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-size: 13px; }
+.sf-forge-zahl { flex: none; font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.sf-forge-kopf button { flex: none; }
+.sf-forge-kopf button.start { width: auto; min-height: 28px; padding: 4px 10px; font-size: 12px; }
+.sf-forge-kopf button.start.scharf { outline: 2px solid var(--err); outline-offset: 2px; }
+.sf-forge .hint, .sf-forge .err { margin: var(--s2) 0 0; font-size: 12px; }
+.sf-forge .err:empty { display: none; }
+.sf-forge-liste { list-style: none; margin: var(--s2) 0 0; padding: 0; max-height: 40vh; overflow: auto; overscroll-behavior: contain; }
+.sf-forge-liste li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--s2); align-items: start;
+                     padding: 6px 0; border-top: 1px solid var(--border); font-size: 13px; line-height: 1.4; }
+.sf-forge-liste li .satz { overflow-wrap: anywhere; }
+.sf-forge-liste li .satz .tag { margin-left: 6px; vertical-align: 1px; }
+.sf-forge-liste li .frage { grid-column: 1 / -1; font-size: 12px; color: var(--warn); overflow-wrap: anywhere; }
+.sf-forge-liste li .icon-btn { width: 24px; height: 24px; }
+.sf-forge-liste li .icon-btn .ic { width: 14px; height: 14px; }
+.sf-forge-liste li.leer { display: block; color: var(--fg-muted); }
+.tag.neu, .tag.geaendert, .tag.hand { display: inline-flex; font-size: 10px; font-weight: 700; padding: 0 6px; border-radius: var(--radius-pill); }
+.tag.neu { background: var(--ok-soft); color: var(--ok); }
+.tag.geaendert { background: var(--warn-soft); color: var(--warn); }
+.tag.hand { border: 1px solid var(--border); color: var(--fg-muted); font-weight: 500; }
+.sf-forge-ergebnis { margin-top: var(--s2); font-size: 12px; line-height: 1.45; color: var(--fg-muted); overflow-wrap: anywhere; }
+.sf-forge-ergebnis[hidden] { display: none; }
+.sf-forge-ergebnis .antwort { color: var(--fg); }
+.seg .an-forge { display: none; margin-left: 6px; padding: 0 7px; min-height: 0; font-size: 11px; font-weight: 500; line-height: 1.6; font-family: inherit;
+                 border: 1px solid var(--border); border-radius: var(--radius-pill); background: transparent; color: var(--fg-muted); cursor: pointer; }
+.seg .an-forge:hover { border-color: var(--accent); color: var(--accent); background: transparent; }
+.seg .an-forge:disabled { cursor: default; border-style: dashed; color: var(--fg-faint); }
+body.forge-modus .seg:not(.partial) .an-forge { display: inline-flex; }
