@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -64,6 +65,50 @@ def _git_ohne_rechner(monkeypatch):
         monkeypatch.setenv(name, wert)
     monkeypatch.setenv("AUDIOSCRIBE_FORGE_AGENT", "attrappe")
     monkeypatch.delenv("AUDIOSCRIBE_FORGE_ATTRAPPE_EINLESEN_S", raising=False)
+
+
+# Jeder Souffleur, den ein Test startet - am Ende des Tests wird er beendet (siehe ``_ohne_reste``).
+_SOUFFLEURE: list[Souffleur] = []
+
+
+def _eigene_threads(vorher: set[threading.Thread]) -> list[threading.Thread]:
+    """Lebende Threads des Produkts (``souffleur…``, ``audioscribe…``), die es ``vorher`` nicht gab."""
+    return [
+        t
+        for t in threading.enumerate()
+        if t not in vorher and t.is_alive() and t.name.startswith(("souffleur", "audioscribe"))
+    ]
+
+
+def _warte_auf_threads(vorher: set[threading.Thread], timeout: float = 10.0) -> list[threading.Thread]:
+    ende = time.monotonic() + timeout
+    while time.monotonic() < ende and _eigene_threads(vorher):
+        for t in _eigene_threads(vorher):
+            t.join(0.1)
+    return _eigene_threads(vorher)
+
+
+@pytest.fixture(autouse=True)
+def _ohne_reste():
+    """Nach jedem Test - auch einem roten: gestartete Souffleure beenden und warten, bis ihre
+    Threads weg sind. Der Souffleur-Thread wacht sonst bis zum Ende der Suite alle 0,25 s auf und
+    stört die Zeitmessung späterer Tests."""
+    vorher = set(threading.enumerate())
+    yield
+    for souffleur in _SOUFFLEURE:
+        souffleur.stop()
+    _SOUFFLEURE.clear()
+    _warte_auf_threads(vorher)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _keine_threads_bleiben():
+    """Prüfung auf Modulebene: Nach dieser Datei lebt kein Thread mit Namen ``souffleur…`` mehr,
+    den sie gestartet hat, und nicht mehr Threads mit Namen ``audioscribe…`` als vorher."""
+    vorher = set(threading.enumerate())
+    yield
+    uebrig = _warte_auf_threads(vorher)
+    assert uebrig == [], sorted(t.name for t in uebrig)
 
 
 def git(ordner: Path, *args: str) -> str:
@@ -142,6 +187,7 @@ class Sitzung:
             forge=speicher,
         )
         self._fenster = len(diagnose(self.ordner))  # Wiederaufnahme: die Datei wächst weiter
+        _SOUFFLEURE.append(self.souffleur)
         self.souffleur.starte(self.ordner)
 
     def fenster_zeilen(self) -> list[dict]:
@@ -277,6 +323,8 @@ def welt(tmp_path):
     if w.sitzung is not None:
         w.sitzung.souffleur.stop()
     w.forge.beende(timeout=10)
+    for thread in w.modus._threads:
+        thread.join(10)
 
 
 def antwort(n: dict) -> str:
@@ -1447,6 +1495,7 @@ class Server:
         monkeypatch.setattr(runner_modul.LiveRunner, "start", start)
         self.kindstarts = 0
         self.kind: list[str] | None = None
+        self.apps: list = []  # jede gebaute App - am Ende des Tests wird jede aufgeräumt
         self.app = self.neue_app()
         self.client = TestClient(self.app, base_url=BASIS)
         assert self.client.post("/api/kontext", json={"modus": "aufnahme"}).status_code == 200
@@ -1461,7 +1510,18 @@ class Server:
             return self.kind or [sys.executable, "-m", "audioscribe.cli", "forge-agent"]
 
         self.monkeypatch.setattr(app.state.forge, "_argv", argv)
+        self.apps.append(app)
         return app
+
+    def raeume_auf(self) -> None:
+        """Sitzung, Souffleur, Analyse, Forge und die Warteschlange jeder App beenden."""
+        self.client.post("/api/live/reset")
+        for app in self.apps:
+            app.state.forge_modus.warte(10)
+            for thread in app.state.forge_modus._threads:
+                thread.join(10)
+            app.state.forge.beende(timeout=10)
+            app.state.wiki_jobs.beende()
 
     @property
     def forge(self) -> fg.Forge:
@@ -1504,8 +1564,7 @@ class Server:
 def srv(tmp_path, monkeypatch):
     s = Server(tmp_path, monkeypatch)
     yield s
-    s.client.post("/api/live/reset")
-    s.forge.beende(timeout=10)
+    s.raeume_auf()
 
 
 FORGE_MODUS_ROUTEN = [
