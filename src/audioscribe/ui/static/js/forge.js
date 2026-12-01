@@ -147,6 +147,7 @@ function zeichneAnheften() {
     zeichneWahl();
   }
   // Bestandsbild (REQ-18): gekuerzt? aus dem Aufgehobenen? und was seit dem Einlesen geaendert wurde.
+  $('fBestandFehlt').hidden = BESTAND.some((k) => (bild[k] || '').trim() !== '');
   $('fBestandGekuerzt').hidden = !bild.gekuerzt;
   $('fBestandAufgehoben').hidden = !bild.aus_aufgehobenem;
   const zeilen = bild.geaendert || [];
@@ -372,6 +373,26 @@ $('fVerlauf').addEventListener('click', (ev) => {
   if (knopf) tu('/api/forge/zuruecknehmen', { id: knopf.dataset.zurueck });
 });
 
+// --- Startbefehle zeigen (REQ-18, Kriterium 35) -------------------------------------------------
+// Der Knopf in der Forge-Zeile des Souffleurs oeffnet dieses Fenster mit #startbefehle (oder holt es
+// nach vorn): dorthin scrollen und kurz hervorheben. Bestaetigt wird weiter hier, von Hand.
+
+let zeigeBefehle = location.hash === '#startbefehle';
+window.addEventListener('hashchange', () => {
+  if (location.hash === '#startbefehle') { zeigeBefehle = true; zeigeStartbefehle(); }
+});
+
+function zeigeStartbefehle() {
+  if (!zeigeBefehle || $('fDa').hidden) return;
+  zeigeBefehle = false;
+  history.replaceState(null, '', '/forge');   // damit der naechste Klick wieder einen Wechsel ausloest
+  const ziel = $('fBefehleTitel').closest('.field');
+  ziel.scrollIntoView({ block: 'center' });
+  ziel.classList.add('forge-hervor');
+  setTimeout(() => ziel.classList.remove('forge-hervor'), 2500);
+  $('fBestaetigen').focus({ preventScroll: true });
+}
+
 // --- Paket der Vorschau (REQ-18) --------------------------------------------------------------
 // Waehrend im Souffleur die Vorschau offen ist, zeigt das Fenster das Paket vollstaendig: Saetze,
 // alle Zitate mit Sprecher und Zeit, Rueckfragen, Standbilder. Standbilder lassen sich abwaehlen;
@@ -524,6 +545,7 @@ async function hole() {
   letzteMeldung = stand.meldung;
   try { modus = await api('/api/forge/modus'); } catch (err) { modus = null; }
   zeichneAnheften();
+  zeigeStartbefehle();
   zeichneGespraech();
   zeichnePaket();
   zeichneBilder();

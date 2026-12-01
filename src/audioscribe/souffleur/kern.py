@@ -38,9 +38,10 @@ from audioscribe.souffleur.uhr import SitzungsUhr
 Log = Callable[[str], None]
 
 DIAGNOSE_DATEI = "souffleur-diagnose.jsonl"
+SPUR_FORGE_NACHHOLEN = "forge_nachholen"  # Diagnose-Zeilen des Nachholens nach einer Analyse
 _TICK_S = 0.25
 _MIN_INHALTSWOERTER = 4
-_MIN_INHALTSWOERTER_FORGE = 2  # Forge-Modus (REQ-18, Kriterium 13): ein kurzer Wunsch fällt nicht durch
+_MIN_INHALTSWOERTER_FORGE = 2  # nur in der Vorschau (REQ-18, Kriterium 13): ein kurzer Wunsch fällt nicht durch
 _FEHLER_PAUSE_S = 60.0
 _FEHLER_FOLGE_MAX = 3
 _DEDUP_FENSTER_S = 180.0
@@ -71,14 +72,19 @@ class Souffleur:
         erkenne: Callable[[Path], str] | None = None,
         mitdenk_ki: KiDienst | None = None,
         forge: wunsch_modul.Speicher | None = None,
+        forge_ki: KiDienst | None = None,
     ) -> None:
         self.konfig = konfig
-        # Forge-Modus (REQ-18): Ist ein Speicher gesetzt, sammelt der Abgleich je Fenster zusätzlich
-        # Wünsche dorthin. Der Speicher gehört dem Server und hat eine eigene Sperre; Forge selbst
-        # ruft der Souffleur nie auf.
+        # Forge-Modus (REQ-18, zweite Fassung): Ist ein Speicher gesetzt, läuft die Sitzung im
+        # Forge-Modus. Am Abgleich ändert das nur etwas, solange die Vorschau offen ist
+        # (``speicher.zieht_nach()``): Dann trägt der eine Aufruf je Fenster Bestandsbild und offene
+        # Wünsche und liefert Wünsche. Der Speicher gehört dem Server und hat eine eigene Sperre;
+        # Forge und den Forge-Modus ruft der Souffleur nie auf.
         self._forge = forge
-        self._forge_nicht: set[int] = set()  # Segmente von vor dem Einschalten: nicht rückwirkend
-        self._sofort = False  # „jetzt auswerten“: das angefangene Fenster einmal wie am Ende schließen
+        # Eigener Dienst für die Analyse auf „Build“ (sie läuft neben dem Abgleich in einem
+        # anderen Thread) - ohne Angabe derselbe wie der Abgleich.
+        self._forge_ki = forge_ki
+        self._nachholen = False  # die Vorschau steht: Segmente aus der Zeit der Analyse nachholen
         # Vorbereitung des Moderators (leitfaden.py) - Checkliste, kein Wissen.
         self._leitfaden = leitfaden
         self.ki = ki
@@ -367,24 +373,93 @@ class Souffleur:
 
     def setze_forge(self, speicher: wunsch_modul.Speicher | None) -> None:
         """Forge-Modus in laufender Sitzung einschalten (REQ-18, Kriterium 3a) - nach dem Muster
-        von ``wechsle_wiki``: Aufnahme und Abgleich laufen weiter. Gesammelt wird ab dem nächsten
-        Fenster; was schon im angefangenen Fenster liegt, wird nicht rückwirkend ausgewertet."""
+        von ``wechsle_wiki``: Aufnahme und Abgleich laufen weiter. Die erste Analyse nimmt die ganze
+        bisherige Sitzung."""
         with self._lock:
             self._forge = speicher
-            self._forge_nicht = {int(s["id"]) for s in self._fenster} if speicher is not None else set()
             if speicher is not None and self.session_dir is not None:
                 speicher.setze_sitzung(self.session_dir)
         if speicher is not None:
-            self._log(tr("Souffleur: Forge-Modus eingeschaltet – sammelt ab dem nächsten Fenster"))
+            self._log(tr("Souffleur: Forge-Modus eingeschaltet"))
 
-    def werte_jetzt_aus(self) -> None:
-        """Das angefangene Fenster sofort auswerten, ohne auf sein reguläres Ende zu warten
-        (REQ-18, Kriterium 20). Kehrt sofort zurück; die Auswertung läuft im Thread des Souffleurs."""
+    def forge_stand(self) -> dict | None:
+        """Für die Analyse auf „Build“ (``ui/forge_modus.py``): alle Segmente der Sitzung (auch
+        wiederhergestellte und solche im angefangenen Fenster), der Dienst für die Analyse und ob
+        der Souffleur gerade auswerten kann. ``None``, wenn die Sitzung nicht im Forge-Modus läuft."""
         with self._lock:
-            if self._beendet or not self._fenster:
+            if self._forge is None:
+                return None
+            return {
+                "speicher": self._forge,
+                "segmente": [dict(s) for s in self._segmente],
+                "ki": self._forge_ki if self._forge_ki is not None else self.ki,
+                **self._forge_status(self._ki_zustand()),
+            }
+
+    def forge_diagnose(self, zeile: dict) -> None:
+        """Eine Zeile der Analyse in die Diagnose-Datei - nur Zahlen und Zeiten, eigene Spur."""
+        self._diagnose(zeile)
+
+    def hole_nach(self) -> None:
+        """Die Vorschau steht: Was während der Analyse gesagt und schon ohne Forge-Zusatz beurteilt
+        wurde, im Thread des Souffleurs für Wünsche nachholen (Kriterium 16). Kehrt sofort zurück."""
+        with self._lock:
+            if self._beendet:
                 return
-            self._sofort = True
+            self._nachholen = True
         self._wecker.set()
+
+    def _hole_nach(self) -> None:
+        """Segmente, die noch nicht zu Wünschen ausgewertet sind und in keinem angefangenen
+        Fenster mehr liegen: je Gruppe ein Aufruf im Format des Fensters, von dem nur die Wünsche
+        zählen. Die Hinweise dieser Segmente bleiben, wie ihr Fenster sie ergeben hat."""
+        with self._lock:
+            self._nachholen = False
+            forge, ki = self._forge, self.ki
+            bereit = self._aktiv and not self._beendet and ki is not None and time.monotonic() >= self._pause_bis
+            wartend = {int(s["id"]) for s in self._fenster}
+            segmente = list(self._segmente)
+        if forge is None or not bereit or not forge.zieht_nach():
+            return
+        fertig = forge.ausgewertet()
+        offen = [s for s in segmente if int(s["id"]) not in fertig and int(s["id"]) not in wartend]
+        n = max(1, self.konfig.fenster_max_segmente)
+        for gruppe in (offen[i : i + n] for i in range(0, len(offen), n)):
+            if not forge.zieht_nach():
+                return
+            bestandsbild, offene_wuensche = forge.kontext()
+            forge_kontext = {"bestandsbild": bestandsbild, "wuensche": offene_wuensche}
+            auftrag = KiAuftrag(
+                system=prompt_modul.system_prompt(mit_forge=True),
+                prompt=prompt_modul.baue_prompt(
+                    gruppe, kontext=[], fundstellen=[], wiki_verknuepft=False, forge=forge_kontext
+                ),
+                schema=prompt_modul.schema(mit_forge=True),
+                kontext={
+                    "art": "abgleich",
+                    "segmente": gruppe,
+                    "fundstellen": [],
+                    "glossar": [],
+                    "forge": forge_kontext,
+                },
+                timeout_s=self.konfig.ki_timeout_s,
+            )
+            ids = [int(s["id"]) for s in gruppe]
+            forge.melde_fenster(True)
+            try:
+                antwort = ki.antworte(auftrag)
+                zahlen = forge.uebernehme(antwort.daten.get("wuensche"), {int(s["id"]): s for s in gruppe})
+            except KiFehler as exc:
+                forge.melde_fenster(False)
+                self._log(f"Souffleur: {exc}")
+                self._diagnose({"spur": SPUR_FORGE_NACHHOLEN, "segment_ids": ids, "fehler": True})
+                return  # nicht ausgewertet: Die Segmente gehören zur Strecke der nächsten Analyse.
+            except Exception as exc:  # noqa: BLE001 - ein fehlerhaftes Feld kostet nur diese Wünsche
+                zahlen = {"fehlerhaft": 1}
+                self._log(tr("Souffleur: Wünsche dieses Fensters verworfen ({art})", art=type(exc).__name__))
+            forge.markiere(ids)
+            forge.melde_fenster(False, time.time())
+            self._diagnose({"spur": SPUR_FORGE_NACHHOLEN, "segment_ids": ids, "wuensche": zahlen})
 
     def setze_aktiv(self, aktiv: bool) -> None:
         with self._lock:
@@ -435,6 +510,11 @@ class Souffleur:
                 beendet = self._beendet
             if not beendet:
                 self._pruefe_anstoesse()
+                if self._nachholen:
+                    try:
+                        self._hole_nach()
+                    except Exception as exc:  # noqa: BLE001 - das Nachholen darf den Souffleur nicht beenden
+                        self._log(tr("Souffleur: Fenster übersprungen: {fehler}", fehler=exc))
             fenster = self._naechstes_fenster(final=beendet)
             if fenster:
                 try:
@@ -450,13 +530,9 @@ class Souffleur:
         k = self.konfig
         with self._lock:
             if not self._fenster:
-                self._sofort = False
                 return []
             if self._wiki_laedt and not final:
-                # Erst mit Wiki beurteilen - sonst liefe der Anfang ohne Belege. Auch „jetzt
-                # auswerten“ wartet darauf (REQ-03): Der Merker bleibt stehen und wirkt danach.
-                return []
-            final = final or self._sofort
+                return []  # erst mit Wiki beurteilen - sonst liefe der Anfang ohne Belege
             erstes, letztes = self._fenster[0], self._fenster[-1]
             sprechzeit = float(letztes["end"]) - float(erstes["start"])
             jetzt = self.uhr.jetzt() or float(letztes["end"])
@@ -469,8 +545,6 @@ class Souffleur:
             # Fenster einfach dicht aufeinander.
             n = min(len(self._fenster), k.fenster_max_segmente)
             fenster, self._fenster = self._fenster[:n], self._fenster[n:]
-            if not self._fenster:
-                self._sofort = False
             return fenster
 
     def _verarbeite(self, fenster: list[dict]) -> None:
@@ -487,13 +561,15 @@ class Souffleur:
                 [{"id": p.id, "text": p.text, "status": p.status} for p in lf.offene()] if lf is not None else []
             )
             bilder, bild_neu = self._bilder_fuer(float(fenster[0]["start"]), float(fenster[-1]["end"]))
-            # Forge-Modus: nur für Fenster, die ganz nach dem Einschalten begonnen haben.
             forge = self._forge
-            if forge is not None and self._forge_nicht:
-                if any(int(s["id"]) in self._forge_nicht for s in fenster):
-                    forge = None
-                else:
-                    self._forge_nicht = set()
+        # Forge-Zusatz nur, solange die Vorschau offen ist (Kriterien 10, 12) - und für Wünsche
+        # zählen nur die Segmente des Fensters, die noch nicht ausgewertet sind (nach der Marke).
+        forge_je_id: dict[int, dict] = {}
+        if forge is not None and forge.zieht_nach():
+            fertig = forge.ausgewertet()
+            forge_je_id = {int(s["id"]): s for s in fenster if int(s["id"]) not in fertig}
+        if not forge_je_id:
+            forge = None
         mit_lf = bool(lf_punkte)
         mit_bildern = bool(bilder)
         bilder_prompt = [{"id": b.id, "t": b.t, "kind": b.kind, "text": b.text[:_BILD_PROMPT_MAX]} for b in bilder]
@@ -511,6 +587,8 @@ class Souffleur:
         schwebend = any(p["status"] == lf_modul.ANGESPROCHEN for p in lf_punkte)
         mindestens = _MIN_INHALTSWOERTER_FORGE if forge is not None else _MIN_INHALTSWOERTER
         if "?" not in text and not schwebend and not bild_neu and _inhaltswoerter(text) < mindestens:
+            if forge is not None:
+                forge.markiere(forge_je_id)  # zu kurz für einen Wunsch: damit ausgewertet
             self._diagnose({**diag, "uebergangen": "zu_kurz"})
             return
         if self.ki is None:
@@ -595,9 +673,13 @@ class Souffleur:
             },
             timeout_s=self.konfig.ki_timeout_s,
         )
+        if forge is not None:
+            forge.melde_fenster(True)
         try:
             antwort = self.ki.antworte(auftrag)
         except KiFehler as exc:
+            if forge is not None:
+                forge.melde_fenster(False)  # nicht ausgewertet: Strecke der nächsten Analyse
             with self._lock:
                 self._ki_aufrufe += 1
                 self._ki_fehler += 1
@@ -625,10 +707,12 @@ class Souffleur:
         wunsch_zahlen: dict | None = None
         if forge is not None:
             try:
-                wunsch_zahlen = forge.uebernehme(antwort.daten.get("wuensche"), je_id)
+                wunsch_zahlen = forge.uebernehme(antwort.daten.get("wuensche"), forge_je_id)
             except Exception as exc:  # noqa: BLE001 - die Wünsche dürfen das Fenster nie kosten
                 wunsch_zahlen = {"fehlerhaft": 1}
                 self._log(tr("Souffleur: Wünsche dieses Fensters verworfen ({art})", art=type(exc).__name__))
+            forge.markiere(forge_je_id)
+            forge.melde_fenster(False, time.time())
         fund_je_id = {f["id"]: (f, fundstellen[i]) for i, f in enumerate(fmit)}
         bild_je_id = {b.id: b for b in bilder}
         neue: list[mk.Markierung] = []
@@ -1134,15 +1218,15 @@ class Souffleur:
             }
 
     def _forge_status(self, ki_zustand: str) -> dict:
-        """Forge-Modus: wird gesammelt - und wenn nicht, warum (Kriterium 15). Aufruf unter Lock."""
+        """Forge-Modus: kann der Souffleur auswerten - und wenn nicht, warum. Aufruf unter Lock."""
         if self._beendet:
-            grund, text = "beendet", tr("Sitzung beendet – es wird nicht mehr gesammelt.")
+            grund, text = "beendet", tr("Sitzung beendet")
         elif not self._aktiv:
-            grund, text = "souffleur_aus", tr("Der Souffleur ist ausgeschaltet – es wird nicht gesammelt.")
+            grund, text = "souffleur_aus", tr("Der Souffleur ist ausgeschaltet.")
         elif ki_zustand == "fehlt":
-            grund, text = "keine_ki", tr("Kein KI-Dienst – es wird nicht gesammelt.")
+            grund, text = "keine_ki", tr("Kein KI-Dienst.")
         elif ki_zustand == "pause":
-            grund, text = "ki_pause", tr("Der KI-Dienst pausiert nach Fehlern – es wird gerade nicht gesammelt.")
+            grund, text = "ki_pause", tr("Der KI-Dienst pausiert nach Fehlern.")
         else:
             return {"sammelt": True, "grund": None, "meldung": ""}
         return {"sammelt": False, "grund": grund, "meldung": text}

@@ -42,6 +42,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
@@ -437,6 +438,7 @@ class Forge:
         self._lock = threading.Lock()
         self._stand: Stand | None = None
         self._arbeit: str | None = None
+        self._arbeit_seit: float | None = None  # Wanduhr: seit wann die laufende Arbeit läuft
         self._proc: subprocess.Popen[str] | None = None  # laufender Agent
         self._stop = False  # „Stop“ wurde verlangt
         self._ende = False  # der Server fährt herunter
@@ -631,6 +633,8 @@ class Forge:
                 "angeheftet": self._stand is not None,
                 "zustand": self._stand.zustand if self._stand is not None else None,
                 "arbeit": self._arbeit,
+                "arbeit_seit": self._arbeit_seit if self._arbeit is not None else None,
+                "bestandsbild": bool(self._stand is not None and self._bestand_text()),
                 "meldung": self._meldung,
             }
 
@@ -683,6 +687,7 @@ class Forge:
         if self._arbeit is not None:
             raise ForgeFehler(_arbeit_text(self._arbeit))
         self._arbeit = arbeit
+        self._arbeit_seit = time.time()
         # Ab hier zählt ein „Stop“ - auch wenn das Kind noch nicht gestartet ist.
         self._stop = False
 
@@ -692,8 +697,6 @@ class Forge:
 
     def warte(self, timeout: float = 20.0) -> bool:
         """Für Tests: bis Forge nichts mehr tut (Agent, Git)."""
-        import time
-
         ende = time.monotonic() + timeout
         while time.monotonic() < ende:
             with self._lock:

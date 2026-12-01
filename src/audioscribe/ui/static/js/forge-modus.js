@@ -1,5 +1,6 @@
-// Forge-Modus (REQ-18): Schalter in der Sitzungsvorbereitung, die feste Zeile in der Souffleur-Karte
-// (Zaehler, „Build“, Vorschau, „Run“, Ergebnis) und der Knopf „an Forge“ an der Transkript-Zeile.
+// Forge-Modus (REQ-18, zweite Fassung): Schalter in der Sitzungsvorbereitung, die feste Zeile in der
+// Souffleur-Karte (Statustext, „Build“ = Analyse, Vorschau, „Run“, Ergebnis) und der Knopf „an Forge“
+// an der Transkript-Zeile.
 // Der Stand kommt mit dem Live-Poll (s.forge_modus); die Aktionen gehen an /api/forge/… Die Zeile
 // liegt in der Souffleur-Karte und wandert mit ihr ins ausgekoppelte Fenster - $() findet sie dort.
 
@@ -70,18 +71,37 @@ async function schalte() {
 }
 
 // --- Zeile in der Souffleur-Karte -----------------------------------------------------------
+// Kein Zaehler: Die Zeile sagt immer genau eines (Statustext) und zeigt den Knopf des Zustands -
+// bereit: „Build“; analysiert: keinen; vorschau: „Zurück“ und „Run“; baut: „Stop“.
 
 const ENDE = {
   erledigt: tr('erledigt'), ohne_aenderung: tr('ohne Änderung'), gescheitert: tr('gescheitert'), abgebrochen: tr('abgebrochen'),
 };
+const HINWEIS = {
+  unbestaetigt: tr('Startbefehle nicht bestätigt – „Run“ geht erst danach.'),
+  kein_bestandsbild: tr('Zu diesem Projekt gibt es kein Bestandsbild – „Neu einlesen“ legt es an.'),
+};
 
-function hinweisText(f) {
-  if (f.sammeln && !f.sammeln.sammelt && f.sammeln.grund !== 'beendet') return f.sammeln.meldung;
-  const forge = f.forge || {};
-  if (!forge.angeheftet) return forge.meldung || tr('Das Projekt ist nicht mehr angeheftet – bitte im Forge-Fenster ansehen.');
-  if (forge.zustand === 'einlesen') return tr('Forge liest sich noch ein – gesammelt wird schon.');
-  if (forge.zustand === 'unbestaetigt') return tr('Vor dem ersten „Run“: im Forge-Fenster die Startbefehle bestätigen.');
-  return '';
+/** Laufzeit seit einem Zeitpunkt des Servers als m:ss - der Server liefert Zeitpunkte, keine fertigen Texte. */
+function dauer(seit, jetzt) {
+  const s = Math.max(0, Math.floor((jetzt || 0) - (seit || jetzt || 0)));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** Der Statustext: genau eine Art (Kriterium 34). */
+function statusText(f) {
+  const st = f.status || {};
+  switch (st.art) {
+    case 'einlesen': return tr('liest Projekt ein … {dauer}', { dauer: dauer(st.seit, f.jetzt) });
+    case 'kein_bestandsbild': return tr('kein Bestandsbild');
+    case 'unbestaetigt': return tr('Startbefehle nicht bestätigt');
+    case 'analysiert': return tr('analysiert … {dauer}', { dauer: dauer(st.seit, f.jetzt) });
+    case 'wertet_aus': return tr('wertet aus …');
+    case 'hoert_zu': return tr('hört weiter zu · zuletzt ausgewertet vor {s} s', { s: Math.max(0, Math.floor(f.jetzt - (st.seit || f.jetzt))) });
+    case 'zieht_nicht_nach': return tr('zieht nicht nach: {grund}', { grund: st.grund || '' });
+    case 'baut': return tr('baut seit {dauer}', { dauer: dauer(st.seit, f.jetzt) }) + (st.schritt ? ` · ${st.schritt}` : '');
+    default: return tr('bereit');
+  }
 }
 
 function stichpunkt(w) {
@@ -104,54 +124,70 @@ function zeichneZeile() {
   zeile.hidden = !an;
   document.body.classList.toggle('forge-modus', an);
   if (!an) { gezeigt = null; listeBild = ''; entschaerfe(); return; }
+  const st = f.status || {};
   const vorschau = f.zustand === 'vorschau' && !!f.paket;
   const baut = f.zustand === 'baut';
+  const bereit = f.zustand === 'bereit';
   $('sfForgeProjekt').textContent = f.projekt;
   $('sfForgeProjekt').title = f.ordner || '';
-  $('sfForgeZahl').textContent = baut ? tr('baut … · {n} offen', { n: f.offen })
-    : f.offen === 1 ? tr('1 Wunsch') : tr('{n} Wünsche', { n: f.offen });
+  const text = statusText(f);
+  $('sfForgeStatus').textContent = text;
+  $('sfForgeStatus').title = text;   // im kleinen Fenster abgeschnitten: der ganze Text als Tooltip
+
   $('sfForgeZurueck').hidden = !vorschau;
   $('sfForgeStop').hidden = !baut;
   if (!baut) entschaerfe();
   const knopf = $('sfForgeBuild');
-  knopf.hidden = baut;
-  // Derselbe Knopf: erst „Build“ (Vorschau), in der Vorschau „Run“ (bauen) - nie von selbst.
+  knopf.hidden = !(bereit || vorschau);
+  // Derselbe Knopf: in bereit „Build“ (startet die Analyse), in der Vorschau „Run“ (bauen) - nie von selbst.
   knopf.textContent = vorschau ? tr('Run') : tr('Build');
   knopf.className = vorschau ? 'sm' : 'secondary sm';
-  knopf.disabled = arbeitet || (vorschau ? f.paket.wuensche.length === 0 : f.offen === 0);
-  knopf.title = vorschau ? tr('Das gezeigte Paket an Forge übergeben') : tr('Zeigen, was gebaut würde – es wird noch nichts gebaut');
+  // Einlesen, fehlendes Bestandsbild und unbestaetigte Startbefehle sperren „Build“ nicht.
+  knopf.disabled = arbeitet || (vorschau && f.paket.wuensche.length === 0);
+  knopf.title = vorschau ? tr('Das gezeigte Paket an Forge übergeben')
+    : tr('Aus dem seit dem letzten Build Gesagten die Wünsche lesen – es wird noch nichts gebaut');
 
-  const hinweis = hinweisText(f);
+  // Zweite, kleinere Zeile: fehlendes Bestandsbild oder unbestaetigte Startbefehle, mit dem Knopf dazu.
+  const hinweis = bereit && HINWEIS[st.art] ? st.art : f.hinweis;
   $('sfForgeHinweis').hidden = !hinweis;
-  $('sfForgeHinweis').textContent = hinweis;
-  $('sfForgeErr').textContent = vorschau && f.grund ? f.grund : '';
+  $('sfForgeHinweisText').textContent = hinweis ? HINWEIS[hinweis] : '';
+  $('sfForgeFenster').hidden = hinweis !== 'unbestaetigt';
+  $('sfForgeEinlesen').hidden = hinweis !== 'kein_bestandsbild';
+  $('sfForgeEinlesen').disabled = arbeitet;
+
+  // In bereit: warum die letzte Analyse scheiterte. In der Vorschau: warum „Run“ abgelehnt wurde.
+  $('sfForgeErr').textContent = vorschau ? (f.grund || '') : (bereit && st.grund) || '';
 
   const liste = $('sfForgeListe');
   liste.hidden = !vorschau;
-  $('sfForgeWarten').hidden = !(vorschau && f.paket.warten > 0);
+  const gekuerzt = !!st.gekuerzt;
+  $('sfForgeWarten').hidden = !(gekuerzt || (vorschau && f.paket.warten > 0));
+  $('sfForgeWarten').textContent = [
+    vorschau && f.paket.warten > 0 ? tr('+{n} warten auf den nächsten Build', { n: f.paket.warten }) : '',
+    gekuerzt ? tr('Analysiert wurden nur die letzten 60 Minuten.') : '',
+  ].filter(Boolean).join(' · ');
   if (vorschau) {
     gezeigt = f.paket.fassung;
     const bild = JSON.stringify(f.paket.wuensche);
     if (bild !== listeBild) {
       listeBild = bild;
       liste.innerHTML = f.paket.wuensche.map(stichpunkt).join('')
-        || `<li class="leer">${esc(tr('Das Paket ist leer.'))}</li>`;
+        || `<li class="leer">${esc(tr('Kein Wunsch erkannt – die Vorschau bleibt offen und hört weiter zu.'))}</li>`;
     }
-    $('sfForgeWarten').textContent = tr('+{n} warten auf den nächsten Build', { n: f.paket.warten });
   } else {
     gezeigt = null;
     listeBild = '';
     liste.innerHTML = '';
   }
 
-  const e = f.ergebnis;
+  const e = bereit && st.art === 'bereit' ? st.ergebnis : null;
   const box = $('sfForgeErgebnis');
-  box.hidden = !e || vorschau || baut;
-  if (!box.hidden) {
+  box.hidden = !e;
+  if (e) {
     const dateien = e.dateien === 1 ? tr('1 Datei geändert') : tr('{n} Dateien geändert', { n: e.dateien });
-    const text = e.antwort || e.grund || '';
+    const antwort = e.antwort || e.grund || '';
     box.innerHTML = `<span class="tag forge" translate="no">Forge</span> <b>${esc(ENDE[e.zustand] || e.zustand || '')}</b> · ${esc(dateien)}`
-      + (text ? ` · <span class="antwort">${esc(text)}</span>` : '');
+      + (antwort ? ` · <span class="antwort">${esc(antwort)}</span>` : '');
   }
 }
 
@@ -192,7 +228,19 @@ if ($('souffleurForge')) {
   $('liveForge').addEventListener('change', schalte);
   $('sfForgeBuild').onclick = () => {
     if (stand && stand.zustand === 'vorschau') tu('/api/forge/build/run', { fassung: gezeigt });
-    else tu('/api/forge/build/vorschau');
+    else tu('/api/forge/build/analyse');
+  };
+  // Kriterium 35: das Forge-Fenster oeffnen oder nach vorn holen - dasselbe benannte Fenster wie der
+  // Knopf „Forge“ der Hauptoberflaeche (main.js); dort werden die Startbefehle gezeigt. Geht auch aus
+  // dem ausgekoppelten Fenster. Bestaetigt wird nur im Forge-Fenster.
+  $('sfForgeFenster').onclick = () => {
+    const fenster = window.open('/forge#startbefehle', 'audioscribe-forge', 'popup,width=1320,height=900');
+    if (fenster) fenster.focus();
+  };
+  // Kriterium 36: „Neu einlesen“ ruft die vorhandene Route; von selbst wird nicht eingelesen.
+  $('sfForgeEinlesen').onclick = async () => {
+    $('sfForgeErr').textContent = '';
+    try { await post('/api/forge/einlesen', {}); } catch (err) { $('sfForgeErr').textContent = err.message; }
   };
   $('sfForgeZurueck').onclick = () => tu('/api/forge/build/zurueck');
   $('sfForgeListe').addEventListener('click', (ev) => {

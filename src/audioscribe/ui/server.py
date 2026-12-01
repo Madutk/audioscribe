@@ -1659,6 +1659,18 @@ def create_app():
                 log=live._append,
                 on_verbrauch=lambda verbrauch: zaehler.buche(QUELLE_MITDENKER, verbrauch),
             )
+        # Die Analyse auf „Build“ (REQ-18) läuft neben dem Abgleich in einem anderen Thread: Mit
+        # Claude bekommt sie wie der Mitdenker einen eigenen Dienst - ihr Verbrauch zählt beim
+        # Souffleur. Attrappe und lokale KI halten keinen Zustand je Aufruf; dort genügt der eine.
+        forge_ki = None
+        if wuensche is not None and ki is not None and ki.backend == BACKEND_CLAUDE:
+            forge_ki, _ = make_ki(
+                konfig.backend,
+                konfig.modell,
+                cache_dir=settings.cache_dir,
+                log=live._append,
+                on_verbrauch=lambda verbrauch: zaehler.buche(QUELLE_SOUFFLEUR, verbrauch),
+            )
         return Souffleur(
             konfig,
             ki=ki,
@@ -1667,6 +1679,7 @@ def create_app():
             leitfaden=leitfaden,
             mitdenk_ki=mitdenk_ki,
             forge=wuensche,
+            forge_ki=forge_ki,
         )
 
     def _leitfaden_pfad(roh: str) -> Path | None:
@@ -2196,7 +2209,7 @@ def create_app():
         if sofort["status"]:
             snap["sofort"] = dict(sofort)
         # Forge-Modus (REQ-18): Schalter, Zeile im Souffleur, Vorschau. In cloud-compliant kein Block.
-        block = modus.status(snap.get("souffleur"))
+        block = modus.status()
         if block is not None:
             snap["forge_modus"] = block
         return JSONResponse(snap)

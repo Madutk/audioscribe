@@ -1,8 +1,10 @@
 """Wünsche im Forge-Modus (REQ-18): was der Souffleur im Gespräch an Änderungswünschen sammelt.
 
-Ein **Wunsch** ist ein wörtliches Zitat aus dem Transkript und ein Satz dazu - von der KI im
-Abgleich-Aufruf des Fensters gemeldet oder vom Moderator über „an Forge“ an einer Transkript-Zeile
-angelegt. Zustände wörtlich aus ``contracts/state-machines.md``, Abschnitt „Forge-Modus (REQ-18)“.
+Ein **Wunsch** ist ein Satz und mindestens ein wörtliches Zitat aus dem Transkript - von der
+Analyse auf „Build“ gemeldet (zweite Fassung), in der Vorschau vom Abgleich-Aufruf eines Fensters
+nachgezogen oder vom Moderator über „an Forge“ an einer Transkript-Zeile angelegt. Der Speicher
+führt dazu die Marke „ausgewertet bis“ als Menge der Segmente, die schon zu Wünschen ausgewertet
+sind: Kein Segment wird zweimal ausgewertet. Zustände wörtlich aus ``contracts/state-machines.md``, Abschnitt „Forge-Modus (REQ-18)“.
 
 Der ``Speicher`` lebt im Server, nicht im Souffleur (der stirbt mit der Sitzung), und hat eine
 eigene Sperre: Der Souffleur-Thread legt hier ab und liest hier das Bestandsbild - er ruft Forge
@@ -22,7 +24,8 @@ IM_BAU = "im_bau"
 UEBERGEBEN = "uebergeben"
 GESTRICHEN = "gestrichen"
 ZURUECKGENOMMEN = "zurueckgenommen"
-ZUSTAENDE: tuple[str, ...] = (OFFEN, IM_BAU, UEBERGEBEN, GESTRICHEN, ZURUECKGENOMMEN)
+ZUSAMMENGEFASST = "zusammengefasst"  # die Analyse hat ihn mit anderen zu einem neuen Wunsch gefasst
+ZUSTAENDE: tuple[str, ...] = (OFFEN, IM_BAU, UEBERGEBEN, GESTRICHEN, ZURUECKGENOMMEN, ZUSAMMENGEFASST)
 
 NEU = "neu"
 SCHAERFT = "schaerft"
@@ -32,7 +35,8 @@ WIRKUNGEN: tuple[str, ...] = (NEU, SCHAERFT, NIMMT_ZURUECK)
 VON_KI = "ki"
 VON_HAND = "hand"
 
-MAX_JE_FENSTER = 3  # Kriterium 10
+MAX_JE_FENSTER = 3  # Kriterium 12
+MAX_JE_ANALYSE = 10  # Kriterium 21
 TEXT_MAX = 140  # Satz und Rückfrage, Kriterium 11
 
 
@@ -157,6 +161,64 @@ def pruefe(roh: list, je_id: dict[int, dict]) -> tuple[list[dict], int]:
     return gueltig, verworfen
 
 
+def pruefe_analyse(daten: object, je_id: dict[int, dict]) -> tuple[list[dict], list[str], int]:
+    """Die Antwort einer Analyse prüfen: (gültige Einträge, zurückgenommene Kennungen, verworfen).
+    Wirft ``TypeError``, wenn sie als Ganzes unlesbar ist (kein Objekt, ``wuensche`` keine Liste).
+
+    Mehr als zehn Einträge: die ersten zehn. Je Eintrag zählen nur Zitate, die wörtlich in dem
+    genannten Segment der Sitzung stehen; gespeichert wird der Wortlaut des Transkripts, einzeilig.
+    Bleibt kein Zitat oder ist der Satz leer, ist der Eintrag verworfen."""
+    if not isinstance(daten, dict) or not isinstance(daten.get("wuensche"), list):
+        raise TypeError("Analyse ohne lesbares Ergebnis")
+    roh = daten["wuensche"]
+    gueltig: list[dict] = []
+    verworfen = max(0, len(roh) - MAX_JE_ANALYSE)
+    for eintrag in roh[:MAX_JE_ANALYSE]:
+        if not isinstance(eintrag, dict):
+            verworfen += 1
+            continue
+        satz = einzeilig(eintrag.get("satz") or "")[:TEXT_MAX] if isinstance(eintrag.get("satz"), str) else ""
+        zitate: list[Zitat] = []
+        for z in eintrag.get("zitate") if isinstance(eintrag.get("zitate"), list) else []:
+            if not isinstance(z, dict):
+                continue
+            try:
+                seg = je_id.get(int(z.get("segment_id")))
+            except (TypeError, ValueError):
+                continue
+            text = str(z.get("zitat") or "").strip()
+            if seg is None or not text or _norm(text) not in _norm(str(seg["text"])):
+                continue
+            zitate.append(_zitat(seg, wortlaut(str(seg["text"]), text)))
+        if not satz or not zitate:
+            verworfen += 1
+            continue
+        rueckfrage = eintrag.get("rueckfrage")
+        rueckfrage = einzeilig(rueckfrage)[:TEXT_MAX] if isinstance(rueckfrage, str) else ""
+        ersetzt = eintrag.get("ersetzt")
+        gueltig.append(
+            {
+                "satz": satz,
+                "rueckfrage": rueckfrage or None,
+                "zitate": zitate,
+                "ersetzt": [k for k in ersetzt if isinstance(k, str)] if isinstance(ersetzt, list) else [],
+            }
+        )
+    zurueck = daten.get("zurueckgenommen")
+    return gueltig, [k for k in zurueck if isinstance(k, str)] if isinstance(zurueck, list) else [], verworfen
+
+
+def _ohne_doppelte(zitate: list[Zitat]) -> list[Zitat]:
+    """In zeitlicher Reihenfolge, jedes Zitat einmal."""
+    gesehen: set[tuple[int, str]] = set()
+    out: list[Zitat] = []
+    for z in sorted(zitate, key=lambda z: (z.t, z.segment_id)):
+        if (z.segment_id, z.text) not in gesehen:
+            gesehen.add((z.segment_id, z.text))
+            out.append(z)
+    return out
+
+
 class Speicher:
     """Wünsche einer Sitzung und das Bestandsbild für den Souffleur - nur im Speicher des Servers."""
 
@@ -166,6 +228,12 @@ class Speicher:
         self._naechste = 1
         self._bestandsbild = ""
         self._sitzung: str | None = None  # Ordner der Sitzung, zu der die Wünsche gehören
+        # Die Marke „ausgewertet bis“: Segmente, die schon zu Wünschen ausgewertet sind.
+        self._ausgewertet: set[int] = set()
+        # Nachziehen (nur in der Vorschau): Der Abgleich je Fenster trägt dann den Forge-Zusatz.
+        self._nachziehen = False
+        self._fenster_laeuft = False
+        self._fenster_zuletzt: float | None = None  # Wanduhr: wann zuletzt ein Fenster ausgewertet wurde
 
     # --- Sitzung und Bestandsbild --------------------------------------------------------------
 
@@ -175,6 +243,10 @@ class Speicher:
             self._wuensche = []
             self._naechste = 1
             self._sitzung = None
+            self._ausgewertet = set()
+            self._nachziehen = False
+            self._fenster_laeuft = False
+            self._fenster_zuletzt = None
 
     def setze_sitzung(self, ordner: object) -> None:
         with self._lock:
@@ -191,6 +263,39 @@ class Speicher:
     def bestandsbild(self) -> str:
         with self._lock:
             return self._bestandsbild
+
+    # --- Marke und Nachziehen -------------------------------------------------------------------
+
+    def markiere(self, segment_ids: object) -> None:
+        """Diese Segmente sind zu Wünschen ausgewertet - die Marke rückt über sie."""
+        with self._lock:
+            self._ausgewertet.update(int(i) for i in segment_ids)  # type: ignore[union-attr]
+
+    def ausgewertet(self) -> set[int]:
+        with self._lock:
+            return set(self._ausgewertet)
+
+    def setze_nachziehen(self, an: bool, zeit: float | None = None) -> None:
+        """Beginn bzw. Ende der Vorschau. ``zeit`` (Wanduhr) ist der Bezugspunkt für „hört weiter zu“."""
+        with self._lock:
+            self._nachziehen = bool(an)
+            self._fenster_laeuft = False
+            self._fenster_zuletzt = zeit if an else None
+
+    def zieht_nach(self) -> bool:
+        with self._lock:
+            return self._nachziehen
+
+    def melde_fenster(self, laeuft: bool, zeit: float | None = None) -> None:
+        """Der Souffleur meldet: Ein Aufruf mit Forge-Zusatz läuft bzw. ist (zur Zeit ``zeit``) fertig."""
+        with self._lock:
+            self._fenster_laeuft = bool(laeuft)
+            if zeit is not None:
+                self._fenster_zuletzt = zeit
+
+    def fenster_stand(self) -> tuple[bool, float | None]:
+        with self._lock:
+            return self._fenster_laeuft, self._fenster_zuletzt
 
     # --- Lesen ----------------------------------------------------------------------------------
 
@@ -244,6 +349,36 @@ class Speicher:
                     # „neu“ - oder ein Schärfen, das keinen offenen Wunsch nennt.
                     self._neu(e["satz"], e["zitat"], e["rueckfrage"], VON_KI)
                     zahlen["neu"] += 1
+        return zahlen
+
+    def uebernehme_analyse(self, daten: object, je_id: dict[int, dict]) -> dict[str, int]:
+        """Das Ergebnis einer Analyse übernehmen (Kriterium 21). Wirft ``TypeError``, wenn es als
+        Ganzes unlesbar ist - dann ist nichts geändert. Liefert nur Zahlen.
+
+        Ein gültiger Eintrag wird ein neuer offener Wunsch. Nennt er in ``ersetzt`` offene Wünsche,
+        bekommt er deren Zitate dazu, sie werden ``zusammengefasst``, und er steht an der Stelle des
+        ältesten von ihnen - sonst am Ende. Kennungen, die es nicht gibt oder die nicht offen sind,
+        werden übergangen."""
+        gueltig, zurueck, verworfen = pruefe_analyse(daten, je_id)  # kann werfen - bis hier nichts geändert
+        zahlen = {"neu": 0, "zusammengefasst": 0, "zurueckgenommen": 0, "verworfen": verworfen}
+        with self._lock:
+            for e in gueltig:
+                ersetzte = [w for w in self._wuensche if w.zustand == OFFEN and w.kennung in e["ersetzt"]]
+                zitate = _ohne_doppelte([*(z for w in ersetzte for z in w.zitate), *e["zitate"]])
+                wunsch = Wunsch(nr=self._naechste, satz=e["satz"], zitate=zitate, rueckfrage=e["rueckfrage"])
+                self._naechste += 1
+                if ersetzte:
+                    self._wuensche.insert(self._wuensche.index(ersetzte[0]), wunsch)
+                    for w in ersetzte:
+                        w.zustand = ZUSAMMENGEFASST
+                    zahlen["zusammengefasst"] += len(ersetzte)
+                else:
+                    self._wuensche.append(wunsch)
+                zahlen["neu"] += 1
+            for w in self._wuensche:
+                if w.zustand == OFFEN and w.kennung in zurueck:
+                    w.zustand = ZURUECKGENOMMEN
+                    zahlen["zurueckgenommen"] += 1
         return zahlen
 
     def von_hand(self, segment: dict) -> Wunsch | None:

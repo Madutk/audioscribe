@@ -16,6 +16,7 @@ entscheidet ``make_ki`` anhand des Backends; Oberfläche und Ausgaben kennen nur
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import time
@@ -233,6 +234,7 @@ _GEKLAERT = (
     "decided",
     "settled",
 )
+ATTRAPPE_ANALYSE_ENV = "AUDIOSCRIBE_SOUFFLEUR_ATTRAPPE_ANALYSE_S"
 # Forge-Modus: Signalwörter eines Wunsches - als ganzes Wort bzw. Wortfolge.
 _WUNSCH_RE = re.compile(r"\b(?:soll|sollte|brauchen wir|should|we need)\b")
 _VORSCHLAG = ("man könnte", "wir könnten", "vielleicht sollten wir", "we could", "maybe we should")
@@ -316,6 +318,11 @@ class AttrappeKi:
             daten = self._essenz(auftrag.kontext)
         elif art == "mitdenken":
             daten = self._mitdenken(auftrag.kontext)
+        elif art == "forge_analyse":
+            # Nur die Attrappe: so viele Sekunden wartet die Analyse, bevor sie antwortet.
+            with contextlib.suppress(ValueError):
+                time.sleep(max(0.0, float(os.environ.get(ATTRAPPE_ANALYSE_ENV) or 0)))
+            daten = self._analyse(auftrag.kontext)
         else:
             daten = self._befunde(auftrag.kontext)
         return KiAntwort(daten=daten, start_s=0.0, antwort_s=time.monotonic() - t0, modell=self.modell)
@@ -393,6 +400,65 @@ class AttrappeKi:
         if "forge" in kontext:
             daten["wuensche"] = self._wuensche(kontext)
         return daten
+
+    @staticmethod
+    def _analyse(kontext: dict) -> dict | str:
+        """Analyse auf „Build“ (REQ-18, zweite Fassung): die Segmente der Strecke der Reihe nach,
+        je Segment die erste zutreffende Regel. Geführt wird eine laufende Liste, die mit den
+        offenen Wünschen aus dem Kontext beginnt; „passt zu“ gilt gegen sie - also auch gegen
+        Einträge, die in dieser Antwort schon entstanden sind."""
+        offene = [dict(w) for w in (kontext.get("forge") or {}).get("wuensche") or []]  # aus dem Kontext, noch offen
+        eintraege: list[dict] = []  # in dieser Antwort gebildet
+        zurueck: list[str] = []
+
+        def passt(text: str) -> dict | None:
+            woerter = _woerter(text)
+            bester, score = None, 1
+            for w in [*offene, *eintraege]:
+                gemeinsam = len(woerter & _woerter(str(w.get("satz", ""))))
+                if gemeinsam > score:
+                    bester, score = w, gemeinsam
+            return bester
+
+        for seg in kontext.get("segmente", []):
+            text = str(seg.get("text", "")).strip()
+            unten = text.lower()
+            zitat = {"segment_id": seg["id"], "zitat": text}
+            neu = {"satz": text, "rueckfrage": None, "zitate": [zitat], "ersetzt": []}
+            if "ATTRAPPE ANALYSE KAPUTT" in text:
+                return "kaputt"
+            if "ATTRAPPE ERFINDE" in text:
+                eintraege.append(
+                    {**neu, "zitate": [{"segment_id": seg["id"], "zitat": "frei erfunden, steht nirgends"}]}
+                )
+            elif "fasse zusammen" in unten:
+                neu["ersetzt"] = [w["id"] for w in offene]
+                neu["zitate"] = [*(z for e in eintraege for z in e["zitate"]), zitat]
+                offene, eintraege = [], [neu]
+            elif "doch nicht" in unten:
+                ziel = passt(text)
+                if ziel is None:
+                    continue
+                if "id" in ziel:
+                    zurueck.append(ziel["id"])
+                    offene.remove(ziel)
+                else:
+                    eintraege.remove(ziel)
+            elif "genauer gesagt" in unten:
+                ziel = passt(text)
+                if ziel is None:
+                    eintraege.append(neu)
+                elif "id" in ziel:
+                    offene.remove(ziel)
+                    eintraege.append({**neu, "ersetzt": [ziel["id"]]})
+                else:
+                    ziel["satz"] = text
+                    ziel["zitate"].append(zitat)
+            elif _WUNSCH_RE.search(unten):
+                if "irgendwie" in unten:
+                    neu["rueckfrage"] = "Was genau ist gemeint?"
+                eintraege.append(neu)
+        return {"wuensche": eintraege, "zurueckgenommen": zurueck}
 
     @staticmethod
     def _wuensche(kontext: dict) -> list[dict] | str:

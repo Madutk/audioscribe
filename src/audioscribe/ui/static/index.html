@@ -438,10 +438,10 @@
       <!-- Forge-Modus (REQ-18): Einschalten fragt nach dem Ordner des Code-Projekts; gemerkt wird der Schalter nicht -->
       <div class="field forge-schalter" id="liveForgeBox" data-ohne="cloud-compliant">
         <div class="forge-schalter-zeile">
-          <label class="switch" title="Forge-Modus: sammelt im Gespräch Änderungswünsche für ein Code-Projekt"><input type="checkbox" id="liveForge" /><span>Forge</span></label>
+          <label class="switch" title="Forge-Modus: aus dem Gespräch Änderungswünsche für ein Code-Projekt gewinnen"><input type="checkbox" id="liveForge" /><span>Forge</span></label>
           <span class="forge-schalter-projekt" id="liveForgeProjekt" translate="no"></span>
         </div>
-        <p class="hint" id="liveForgeHint">Der Souffleur sammelt im Gespräch Änderungswünsche für ein Code-Projekt. „Build“ in der Souffleur-Karte zeigt sie, „Run“ übergibt sie an Forge.</p>
+        <p class="hint" id="liveForgeHint">„Build“ in der Souffleur-Karte liest aus dem Gesagten die Änderungswünsche für ein Code-Projekt und zeigt sie, „Run“ übergibt sie an Forge.</p>
         <p class="err" id="liveForgeErr" role="alert"></p>
       </div>
     </div>
@@ -606,18 +606,21 @@
         <label class="sf-mitdenken" id="souffleurMitdenkenWahl" title="Die KI denkt alle ein bis zwei Minuten mit: bestätigt Aussagen aus dem Wiki, denkt Ideen weiter, hält Erkenntnisse fest"><input type="checkbox" id="souffleurMitdenkenOn" />Mitdenken</label>
       </div>
       <div class="err" id="souffleurErr"></div>
-      <!-- Forge-Modus (REQ-18): feste Zeile ausserhalb der Scrollflaeche - Projekt, Zaehler, „Build“; nur im Forge-Modus im Bild -->
+      <!-- Forge-Modus (REQ-18): feste Zeile ausserhalb der Scrollflaeche - Projekt, Statustext, Knopf des Zustands; nur im Forge-Modus im Bild -->
       <div class="sf-forge" id="souffleurForge" data-ohne="cloud-compliant" hidden>
         <div class="sf-forge-kopf">
           <span class="tag forge" translate="no">Forge</span>
           <b class="sf-forge-projekt" id="sfForgeProjekt" translate="no"></b>
-          <span class="sf-forge-zahl" id="sfForgeZahl"></span>
+          <span class="sf-forge-status" id="sfForgeStatus"></span>
           <span class="spacer"></span>
           <button class="ghost sm" type="button" id="sfForgeZurueck" hidden>Zurück</button>
-          <button class="secondary sm" type="button" id="sfForgeBuild" disabled>Build</button>
+          <button class="secondary sm" type="button" id="sfForgeBuild">Build</button>
           <button class="start danger sm" type="button" id="sfForgeStop" hidden><svg class="ic" aria-hidden="true"><use href="#i-square"/></svg><span id="sfForgeStopLabel">Stop</span></button>
         </div>
-        <p class="hint sf-forge-hinweis" id="sfForgeHinweis" hidden></p>
+        <!-- Zweite, kleinere Zeile: fehlendes Bestandsbild oder unbestaetigte Startbefehle - mit dem Knopf dazu -->
+        <p class="hint sf-forge-hinweis" id="sfForgeHinweis" hidden><span id="sfForgeHinweisText"></span>
+          <button class="ghost sm" type="button" id="sfForgeFenster" hidden>Startbefehle ansehen</button>
+          <button class="ghost sm" type="button" id="sfForgeEinlesen" hidden>Neu einlesen</button></p>
         <ol class="sf-forge-liste" id="sfForgeListe" aria-label="Paket für den Build" hidden></ol>
         <p class="hint sf-forge-warten" id="sfForgeWarten" hidden></p>
         <p class="err" id="sfForgeErr"></p>

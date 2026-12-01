@@ -1,38 +1,58 @@
-"""Forge-Modus (REQ-18): der Schalter der Sitzungsvorbereitung, die Zeile im Souffleur und „Build“.
+"""Forge-Modus (REQ-18, zweite Fassung): der Schalter der Sitzungsvorbereitung, die Zeile im
+Souffleur und „Build“.
 
 * **Zustand des Servers, nicht des Souffleurs** (der stirbt mit der Sitzung): an/aus, das Projekt,
-  der Build-Zustand (``sammelt``, ``vorschau``, ``baut`` - wörtlich aus
+  der Zustand der Zeile (``bereit``, ``analysiert``, ``vorschau``, ``baut`` - wörtlich aus
   ``contracts/state-machines.md``). Nichts davon wird gespeichert; nach einem Neustart ist der
   Modus aus, ein angeheftetes Projekt bleibt angeheftet.
-* **Die Wünsche** liegen in ``souffleur.wuensche.Speicher`` - nur im Speicher, eigene Sperre. Der
-  Souffleur-Thread legt dort ab; hierher und zu Forge ruft er nie.
-* **„Build“ ist zweistufig.** Der erste Druck (``vorschau``) startet keinen Agenten, ändert nichts
-  am Projekt und ruft keinen KI-Dienst: Das Paket sind die höchstens fünf ältesten offenen Wünsche.
-  Der zweite („Run“) übergibt es als **eine** Nachricht an ``Forge.run`` - nur in der Fassung, die
-  die Oberfläche zuletzt gezeigt hat. Kein Übergang geschieht durch Zeitablauf.
-* **Kein eigener Thread.** Das Ende einer Build-Nachricht stellt der Modus fest, sobald er das
-  nächste Mal gefragt wird (Status, Vorschau, Run). Sperren: erst die eigene, dann die von Forge
-  bzw. des Speichers - nie umgekehrt; Forge und der Speicher rufen nicht hierher.
+* **Es wird nicht still gesammelt.** „Build“ startet eine **Analyse**: ein KI-Aufruf mit dem
+  KI-Dienst des Souffleurs über die Strecke seit der Marke „ausgewertet bis“ (``analysiert``),
+  in einem eigenen Thread, mit Zeitgrenze. Danach steht die **Vorschau**: das Paket sind die
+  höchstens fünf ältesten offenen Wünsche. Nur solange sie offen ist, zieht der Souffleur je
+  Fenster nach. „Run“ übergibt das Paket als **eine** Nachricht an ``Forge.run`` - nur in der
+  Fassung, die die Oberfläche zuletzt gezeigt hat. Kein Übergang geschieht durch Zeitablauf,
+  außer dem Scheitern der Analyse an ihrer Zeitgrenze.
+* **Die Wünsche** und die Marke liegen in ``souffleur.wuensche.Speicher`` - nur im Speicher, eigene
+  Sperre. Der Souffleur-Thread legt dort ab; hierher und zu Forge ruft er nie.
+* Das Ende einer Build-Nachricht stellt der Modus fest, sobald er das nächste Mal gefragt wird
+  (Status, Build, Run). Sperren: erst die eigene, dann die von Forge, des Souffleurs bzw. des
+  Speichers - nie umgekehrt.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 from audioscribe import variante
 from audioscribe.i18n import tr
 from audioscribe.models import format_timecode
+from audioscribe.souffleur import forge_analyse as analyse_modul
 from audioscribe.souffleur import wuensche as wm
+from audioscribe.souffleur.ki import KiFehler
 from audioscribe.ui.forge import ERLEDIGT, LAEUFT, MAX_BILDER, Forge, ForgeFehler
 
-SAMMELT = "sammelt"
+BEREIT = "bereit"
+ANALYSIERT = "analysiert"
 VORSCHAU = "vorschau"
 BAUT = "baut"
-ZUSTAENDE: tuple[str, ...] = (SAMMELT, VORSCHAU, BAUT)
+ZUSTAENDE: tuple[str, ...] = (BEREIT, ANALYSIERT, VORSCHAU, BAUT)
+
+# Arten des Statustexts der Zeile (Kriterium 34) - genau eine zur Zeit.
+ART_EINLESEN = "einlesen"
+ART_KEIN_BESTANDSBILD = "kein_bestandsbild"
+ART_UNBESTAETIGT = "unbestaetigt"
+ART_ANALYSIERT = "analysiert"
+ART_WERTET_AUS = "wertet_aus"
+ART_HOERT_ZU = "hoert_zu"
+ART_ZIEHT_NICHT_NACH = "zieht_nicht_nach"
+ART_BAUT = "baut"
+ART_BEREIT = "bereit"
 
 PAKET_MAX = 5  # Stichpunkte je Paket (Kriterium 20)
 ANTWORT_MAX = 200  # Zeichen der Antwort des Agenten in der Ergebniszeile (Kriterium 28)
@@ -107,7 +127,7 @@ def waehle_standbilder(wuensche: list[wm.Wunsch], marken: list[dict]) -> list[di
 
 
 class ForgeModus:
-    """Schalter, Zeile im Souffleur und Build - der Zustand des Forge-Modus im Server."""
+    """Schalter, Zeile im Souffleur, Analyse und Build - der Zustand des Forge-Modus im Server."""
 
     def __init__(
         self,
@@ -128,14 +148,19 @@ class ForgeModus:
         self._lock = threading.Lock()
         self._an = False
         self._projekt: str | None = None  # der Ordner, für den der Modus gilt
-        self._zustand = SAMMELT
+        self._zustand = BEREIT
+        self._seit: float | None = None  # Wanduhr: seit wann ``analysiert`` bzw. ``baut``
+        self._lauf = 0  # zählt Analysen und Sitzungen: Ein überholtes Ergebnis wird verworfen
         self._basis: dict[str, tuple] | None = None  # Vorschau: Stichpunkte beim Öffnen
         self._abgewaehlt: set[str] = set()  # in der Vorschau abgewählte Standbilder
         self._fassung = 0
         self._fassung_inhalt = ""
         self._build: dict | None = None  # laufender Build: Nachricht und Kennungen der Wünsche
-        self._ergebnis: dict | None = None  # Ergebnis des letzten Builds, bis zur nächsten Vorschau
+        self._ergebnis: dict | None = None  # Ergebnis des letzten Builds, bis zum nächsten „Build“
+        self._meldung: str | None = None  # warum die letzte Analyse scheiterte
+        self._gekuerzt = False  # die letzte Analyse nahm nur die jüngsten 60 Minuten
         self._grund: str | None = None  # warum der letzte „Run“ abgelehnt wurde
+        self._threads: list[threading.Thread] = []
 
     # --- Schalter ---------------------------------------------------------------------------
 
@@ -147,6 +172,19 @@ class ForgeModus:
     def _in_sitzung(self) -> bool:
         """Läuft eine Sitzung im Forge-Modus? Dann hat sie ihr Projekt, und es wird nicht gewechselt."""
         return self.an and self._laeuft()
+
+    def _zuruecksetzen(self) -> None:
+        """Aufrufer hält die Sperre: Vorschau, Analyse und Meldungen enden; ein laufender Build bleibt."""
+        self._lauf += 1
+        self._basis = None
+        self._abgewaehlt.clear()
+        self._ergebnis = None
+        self._meldung = None
+        self._gekuerzt = False
+        self._grund = None
+        if self._build is None:
+            self._zustand = BEREIT
+            self._seit = None
 
     def einschalten(self, ordner: str, *, loesen: bool = False) -> None:
         """Den Forge-Modus für einen Projektordner einschalten (Kriterien 1 bis 3a). Der Ordner
@@ -183,11 +221,8 @@ class ForgeModus:
         with self._lock:
             self._an = True
             self._projekt = projekt
-            if self._build is None:
-                self._zustand = SAMMELT
-            self._basis = None
         if self._laeuft():
-            # Kriterium 3a: Die laufende Sitzung sammelt ab dem nächsten Fenster, ohne Unterbrechung.
+            # Kriterium 3a: Die laufende Sitzung gehört ab jetzt zum Forge-Modus, ohne Unterbrechung.
             souffleur = self._souffleur()
             if souffleur is not None and hasattr(souffleur, "setze_forge"):
                 souffleur.setze_forge(self.speicher)
@@ -196,11 +231,10 @@ class ForgeModus:
         """Schalter aus - das Projekt bleibt angeheftet. In einer Sitzung im Forge-Modus gesperrt."""
         if self._in_sitzung():
             raise ForgeFehler(tr("Während einer Sitzung im Forge-Modus bleibt er an."))
+        self.speicher.setze_nachziehen(False)
         with self._lock:
             self._an = False
-            self._basis = None
-            if self._build is None:
-                self._zustand = SAMMELT
+            self._zuruecksetzen()
 
     def pruefe_anheften(self, ordner: str) -> None:
         """Vor ``Forge.anheften`` aus dem Forge-Fenster: In einer Sitzung im Forge-Modus wird kein
@@ -213,38 +247,205 @@ class ForgeModus:
             raise ForgeFehler(tr("Während einer Sitzung im Forge-Modus bleibt das Projekt, wie es ist."))
 
     def nach_loesen(self) -> None:
-        """„Lösen“ beendet den Modus und alle Wünsche."""
+        """„Lösen“ beendet den Modus, alle Wünsche und die Marke."""
         self.speicher.leere()
         with self._lock:
             self._an = False
             self._projekt = None
-            self._basis = None
-            self._abgewaehlt.clear()
-            self._ergebnis = None
-            self._grund = None
-            if self._build is None:
-                self._zustand = SAMMELT
+            self._zuruecksetzen()
 
     def sitzung_beginnt(self, *, forge: bool, resume_dir: Path | None = None) -> wm.Speicher | None:
-        """Start einer Live-Sitzung: Die Wünsche der vorigen enden - außer bei der Wiederaufnahme
-        derselben Sitzung. Liefert den Speicher, wenn die Sitzung im Forge-Modus läuft, sonst
-        ``None``. ``forge=False`` (Demo, „Sofort aufnehmen“) schaltet den Modus aus."""
+        """Start einer Live-Sitzung: Die Wünsche und die Marke der vorigen enden - außer bei der
+        Wiederaufnahme derselben Sitzung. Liefert den Speicher, wenn die Sitzung im Forge-Modus
+        läuft, sonst ``None``. ``forge=False`` (Demo, „Sofort aufnehmen“) schaltet den Modus aus."""
         if variante.aktiv():
             return None
         if not (resume_dir is not None and _gleicher_ordner(resume_dir, self.speicher.sitzung())):
             self.speicher.leere()
+        self.speicher.setze_nachziehen(False)
         with self._lock:
             if not forge:
                 self._an = False
-            self._basis = None
-            self._abgewaehlt.clear()
-            self._ergebnis = None
-            self._grund = None
-            if self._build is None:
-                self._zustand = SAMMELT
+            self._zuruecksetzen()
             return self.speicher if self._an else None
 
-    # --- Build ------------------------------------------------------------------------------
+    # --- Analyse („Build“) --------------------------------------------------------------------
+
+    def _stand_des_souffleurs(self) -> dict | None:
+        """Was der Souffleur der laufenden bzw. letzten Sitzung für die Analyse hergibt - ``None``
+        ohne Sitzung im Forge-Modus (oder wenn sie zu einem anderen Speicher gehört)."""
+        souffleur = self._souffleur()
+        if souffleur is None or not hasattr(souffleur, "forge_stand"):
+            return None
+        stand = souffleur.forge_stand()
+        if stand is None or stand.get("speicher") is not self.speicher:
+            return None
+        return {**stand, "souffleur": souffleur}
+
+    def build(self) -> dict:
+        """„Build“: die Analyse über das Gesagte seit dem letzten Build starten (``analysiert``).
+        Kein Agent, nichts am Projekt. Abgelehnt ohne KI-Aufruf, wenn nichts gesagt wurde und kein
+        Wunsch offen ist, oder wenn der Souffleur gerade nicht auswerten kann. Ist die Strecke
+        leer, aber ein Wunsch offen, geht es ohne KI-Aufruf direkt in die Vorschau."""
+        self._gleiche_ab()
+        with self._lock:
+            if not self._an:
+                raise ForgeFehler(tr("Der Forge-Modus ist nicht eingeschaltet."))
+            if self._zustand != BEREIT:
+                raise ForgeFehler(
+                    {
+                        ANALYSIERT: tr("Die Analyse läuft schon."),
+                        VORSCHAU: tr("Die Vorschau ist schon offen."),
+                        BAUT: tr("Forge baut gerade – „Build“ gibt es danach wieder."),
+                    }[self._zustand]
+                )
+        stand = self._stand_des_souffleurs()
+        fertig = self.speicher.ausgewertet()
+        alle = sorted(
+            (stand or {}).get("segmente") or [], key=lambda s: (float(s.get("start") or 0.0), int(s.get("id") or 0))
+        )
+        strecke_ganz = [s for s in alle if int(s["id"]) not in fertig]
+        offene = self.speicher.offene()
+        if not strecke_ganz:
+            if not offene:
+                raise ForgeFehler(tr("Seit dem letzten Build wurde nichts gesagt."))
+            with self._lock:
+                if self._zustand != BEREIT:
+                    raise ForgeFehler(tr("Die Analyse läuft schon."))
+                self._lauf += 1
+                self._oeffne_vorschau(gekuerzt=False)
+            return self.status()
+        assert stand is not None  # noqa: S101 - Typ-Verengung: ohne Souffleur gibt es keine Strecke
+        if stand["grund"] in ("souffleur_aus", "keine_ki", "ki_pause"):
+            raise ForgeFehler(stand["meldung"])
+        ki = stand["ki"]
+        if ki is None:
+            raise ForgeFehler(tr("Kein KI-Dienst."))
+        strecke, gekuerzt = analyse_modul.kuerze(strecke_ganz)
+        bestandsbild, wuensche = self.speicher.kontext()
+        auftrag = analyse_modul.auftrag(
+            strecke, bestandsbild=bestandsbild, wuensche=wuensche, timeout_s=analyse_modul.GRENZE_S
+        )
+        with self._lock:
+            if self._zustand != BEREIT:
+                raise ForgeFehler(tr("Die Analyse läuft schon."))
+            self._lauf += 1
+            lauf = self._lauf
+            self._zustand = ANALYSIERT
+            self._seit = time.time()
+            self._ergebnis = None
+            self._meldung = None
+            self._gekuerzt = False
+            self._grund = None
+        thread = threading.Thread(
+            target=self._analysiere,
+            name="audioscribe-forge-analyse",
+            args=(lauf, ki, auftrag, strecke_ganz, alle, gekuerzt, stand["souffleur"]),
+            daemon=True,
+        )
+        self._threads = [t for t in self._threads if t.is_alive()] + [thread]
+        thread.start()
+        return self.status()
+
+    def _oeffne_vorschau(self, *, gekuerzt: bool) -> None:
+        """Aufrufer hält die Sperre. Die Markierungen „neu“/„geändert“ beginnen mit jeder Vorschau neu."""
+        wuensche = self.speicher.offene()[:PAKET_MAX]
+        self._zustand = VORSCHAU
+        self._seit = None
+        self._basis = {w.kennung: (w.satz, w.rueckfrage) for w in wuensche}
+        self._abgewaehlt.clear()
+        self._ergebnis = None
+        self._meldung = None
+        self._gekuerzt = gekuerzt
+        self._grund = None
+        self.speicher.setze_nachziehen(True, time.time())
+
+    def _analysiere(
+        self,
+        lauf: int,
+        ki: object,
+        auftrag: object,
+        strecke: list[dict],
+        alle: list[dict],
+        gekuerzt: bool,
+        souffleur: object,
+    ) -> None:
+        """Der eine KI-Aufruf der Analyse - im eigenen Thread, mit Zeitgrenze. Gelingt er, werden
+        die Wünsche übernommen, die Marke rückt über die ganze Strecke, und die Vorschau steht.
+        Scheitert er, geht die Zeile mit dem Grund zurück nach ``bereit``; Wünsche und Marke bleiben."""
+        beginn = time.monotonic()
+        ergebnis: dict = {}
+        fertig = threading.Event()
+
+        def rufe() -> None:
+            try:
+                ergebnis["antwort"] = ki.antworte(auftrag)  # type: ignore[attr-defined]
+            except BaseException as exc:  # noqa: BLE001 - jeder Fehler wird zum Grund in der Zeile
+                ergebnis["fehler"] = exc
+            fertig.set()
+
+        threading.Thread(target=rufe, name="audioscribe-forge-analyse-ki", daemon=True).start()
+        grund: str | None = None
+        zahlen: dict | None = None
+        antwort = None
+        if not fertig.wait(analyse_modul.GRENZE_S):
+            grund = tr("Die Analyse hat länger als {s} Sekunden gebraucht.", s=f"{analyse_modul.GRENZE_S:g}")
+        elif "fehler" in ergebnis:
+            fehler = ergebnis["fehler"]
+            grund = tr(
+                "Die Analyse ist gescheitert: {fehler}",
+                fehler=str(fehler) if isinstance(fehler, KiFehler) else type(fehler).__name__,
+            )
+        else:
+            antwort = ergebnis["antwort"]
+        with self._lock:
+            ueberholt = self._lauf != lauf or self._zustand != ANALYSIERT
+        if not ueberholt and antwort is not None:
+            try:
+                zahlen = self.speicher.uebernehme_analyse(antwort.daten, {int(s["id"]): s for s in alle})
+            except Exception:  # noqa: BLE001 - eine unlesbare Antwort ist eine gescheiterte Analyse
+                grund = tr("Die Analyse hat kein lesbares Ergebnis geliefert.")
+        zeile: dict = {
+            "spur": analyse_modul.ART,
+            "segmente": len(auftrag.kontext["segmente"]),  # type: ignore[attr-defined]
+            "gekuerzt": gekuerzt,
+            "dauer_s": round(time.monotonic() - beginn, 3),
+            **({"wuensche": zahlen} if zahlen is not None else {"gescheitert": True}),
+        }
+        if antwort is not None and getattr(antwort, "verbrauch", None) is not None:
+            zeile["verbrauch"] = antwort.verbrauch.als_dict()
+        with contextlib.suppress(Exception):  # die Diagnose ist Zugabe
+            souffleur.forge_diagnose(zeile)  # type: ignore[attr-defined]
+        if ueberholt:
+            return
+        nachholen = False
+        with self._lock:
+            if self._lauf != lauf or self._zustand != ANALYSIERT:
+                return
+            if grund is not None:
+                self._zustand = BEREIT
+                self._seit = None
+                self._meldung = grund
+            else:
+                self.speicher.markiere(int(s["id"]) for s in strecke)  # auch über das Gekürzte
+                self._oeffne_vorschau(gekuerzt=gekuerzt)
+                nachholen = True
+        if nachholen:
+            # Was während der Analyse gesagt wurde, holt der Souffleur in seinem Thread nach.
+            with contextlib.suppress(Exception):  # ohne Souffleur gibt es nichts nachzuholen
+                souffleur.hole_nach()  # type: ignore[attr-defined]
+
+    def warte(self, timeout: float = 20.0) -> bool:
+        """Für Tests: bis keine Analyse mehr läuft."""
+        ende = time.monotonic() + timeout
+        while time.monotonic() < ende:
+            with self._lock:
+                if self._zustand != ANALYSIERT:
+                    return True
+            time.sleep(0.02)
+        return False
+
+    # --- Vorschau und „Run“ ---------------------------------------------------------------------
 
     def _gleiche_ab(self) -> None:
         """Ist die Build-Nachricht zu Ende, werden ihre Wünsche ``uebergeben`` (``erledigt``) oder
@@ -261,7 +462,8 @@ class ForgeModus:
             if self._build is not build:
                 return
             self._build = None
-            self._zustand = SAMMELT
+            self._zustand = BEREIT
+            self._seit = None
             erledigt = n is not None and n["zustand"] == ERLEDIGT
             antwort = "\n".join(z["text"] for z in n["zeilen"] if z["art"] == "agent") if n is not None else ""
             self._ergebnis = {
@@ -309,40 +511,16 @@ class ForgeModus:
                 "_wuensche": wuensche,
             }
 
-    def vorschau(self) -> dict:
-        """Erster Druck auf „Build“: Die Antwort enthält die Liste sofort - kein Agent, kein
-        KI-Dienst, nichts am Projekt. Zugleich wertet der Souffleur ein angefangenes Fenster aus."""
-        self._gleiche_ab()
-        with self._lock:
-            if not self._an:
-                raise ForgeFehler(tr("Der Forge-Modus ist nicht eingeschaltet."))
-            if self._zustand == BAUT:
-                raise ForgeFehler(tr("Forge baut gerade – eine neue Vorschau gibt es danach."))
-            offen = self._zustand == VORSCHAU
-        if not offen:
-            wuensche = self.speicher.offene()[:PAKET_MAX]
-            if not wuensche:
-                raise ForgeFehler(tr("Es gibt noch keinen offenen Wunsch."))
-            with self._lock:
-                self._zustand = VORSCHAU
-                self._basis = {w.kennung: (w.satz, w.rueckfrage) for w in wuensche}
-                self._abgewaehlt.clear()
-                self._ergebnis = None
-                self._grund = None
-        stand = self.status()
-        souffleur = self._souffleur()
-        if souffleur is not None and hasattr(souffleur, "werte_jetzt_aus"):
-            souffleur.werte_jetzt_aus()  # kehrt sofort zurück; was es ergibt, zieht nach
-        return stand
-
     def zurueck(self) -> None:
-        """„Zurück“: Die Vorschau schließt; alle Wünsche bleiben offen."""
+        """„Zurück“: ``bereit``. Die offenen Wünsche und die Marke bleiben; nachgezogen wird nicht mehr."""
         with self._lock:
-            if self._zustand == VORSCHAU:
-                self._zustand = SAMMELT
-                self._basis = None
-                self._abgewaehlt.clear()
-                self._grund = None
+            if self._zustand != VORSCHAU:
+                return
+            self._zustand = BEREIT
+            self._basis = None
+            self._abgewaehlt.clear()
+            self._grund = None
+        self.speicher.setze_nachziehen(False)
 
     def streiche(self, kennung: str) -> None:
         """Kreuz am Stichpunkt: der Wunsch ist endgültig gestrichen; ein wartender rückt nach."""
@@ -364,8 +542,8 @@ class ForgeModus:
                 self._abgewaehlt.add(name)
 
     def run(self, fassung: int) -> str:
-        """Zweiter Druck („Run“): das gezeigte Paket als eine Nachricht an Forge. Abgelehnt, wenn
-        die Fassung nicht die aktuelle ist oder ``Forge.run`` ablehnt - die Vorschau bleibt dann."""
+        """„Run“: das gezeigte Paket als eine Nachricht an Forge. Abgelehnt, wenn die Fassung nicht
+        die aktuelle ist oder ``Forge.run`` ablehnt - die Vorschau bleibt dann."""
         self._gleiche_ab()
         with self._lock:
             if not self._an or self._zustand != VORSCHAU:
@@ -393,13 +571,17 @@ class ForgeModus:
                 with self._lock:
                     self._grund = str(exc)
             raise
+        # Während des Baus wird nichts nachgezogen: Was jetzt gesagt wird, ist die nächste Strecke.
+        self.speicher.setze_nachziehen(False)
         with self._lock:
             self._build = {"nachricht": nachricht_id, "kennungen": kennungen}
             self._zustand = BAUT
+            self._seit = time.time()
             self._basis = None
             self._abgewaehlt.clear()
             self._grund = None
             self._ergebnis = None
+            self._gekuerzt = False
         return nachricht_id
 
     # --- „an Forge“ -------------------------------------------------------------------------
@@ -419,7 +601,50 @@ class ForgeModus:
 
     # --- Abfrage ----------------------------------------------------------------------------
 
-    def status(self, souffleur_status: dict | None = None) -> dict | None:
+    def _status(self, zustand: str, seit: float | None, kurz: dict, souffleur: dict | None) -> tuple[dict, str | None]:
+        """Der Statustext der Zeile: genau eine Art (Kriterium 34), dazu Zeitpunkte - die Laufzeiten
+        bildet die Oberfläche. Zweiter Wert: der Hinweis der zweiten, kleineren Zeile."""
+        if kurz["angeheftet"] and kurz["arbeit"] != "einlesen" and not kurz["bestandsbild"]:
+            hinweis = ART_KEIN_BESTANDSBILD
+        elif kurz["angeheftet"] and kurz["zustand"] == "unbestaetigt":
+            hinweis = ART_UNBESTAETIGT
+        else:
+            hinweis = None
+        if zustand == ANALYSIERT:
+            return {"art": ART_ANALYSIERT, "seit": seit}, hinweis
+        if zustand == BAUT:
+            with self._lock:
+                build = self._build
+            n = self.forge.nachricht(build["nachricht"]) if build is not None else None
+            schritte = [z["text"] for z in n["zeilen"] if z["art"] == "werkzeug"] if n is not None else []
+            return {"art": ART_BAUT, "seit": seit, "schritt": schritte[-1] if schritte else None}, hinweis
+        if zustand == VORSCHAU:
+            laeuft, zuletzt = self.speicher.fenster_stand()
+            if souffleur is None or not self._laeuft():
+                grund = tr("Sitzung beendet")
+            elif not souffleur["sammelt"]:
+                grund = souffleur["meldung"]
+            else:
+                grund = None
+            if grund is not None:
+                return {"art": ART_ZIEHT_NICHT_NACH, "grund": grund}, hinweis
+            if laeuft:
+                return {"art": ART_WERTET_AUS}, hinweis
+            return {"art": ART_HOERT_ZU, "seit": zuletzt}, hinweis
+        # bereit
+        if kurz["arbeit"] == "einlesen":
+            return {"art": ART_EINLESEN, "seit": kurz["arbeit_seit"]}, None
+        if hinweis is not None:
+            return {"art": hinweis}, None
+        with self._lock:
+            return {
+                "art": ART_BEREIT,
+                "ergebnis": dict(self._ergebnis) if self._ergebnis is not None else None,
+                "grund": self._meldung or (kurz["meldung"] if not kurz["angeheftet"] else None),
+                "gekuerzt": self._gekuerzt,
+            }, None
+
+    def status(self) -> dict | None:
         """Der Block für den Live-Status und das Forge-Fenster. In der Variante cloud-compliant
         gibt es keinen (``None``); ohne Forge-Modus nur ``{"an": False}``."""
         if variante.aktiv():
@@ -428,23 +653,24 @@ class ForgeModus:
         with self._lock:
             if not self._an:
                 return {"an": False}
-            zustand, projekt = self._zustand, self._projekt
-            ergebnis = dict(self._ergebnis) if self._ergebnis is not None else None
-            grund = self._grund
+            zustand, projekt, seit = self._zustand, self._projekt, self._seit
+            grund, gekuerzt = self._grund, self._gekuerzt
         kurz = self.forge.kurzstand()
-        alle = self.speicher.alle()
+        stand = self._stand_des_souffleurs()
+        status, hinweis = self._status(zustand, seit, kurz, stand)
+        if zustand == VORSCHAU and gekuerzt:
+            status["gekuerzt"] = True
         block: dict = {
             "an": True,
             "ordner": projekt,
             "projekt": Path(projekt).name if projekt else "",
             "zustand": zustand,
-            "offen": sum(1 for w in alle if w.zustand == wm.OFFEN),
+            "jetzt": time.time(),
+            "status": status,
+            "hinweis": hinweis,
             # Transkript-Zeilen, zu denen es schon einen Wunsch gibt - „an Forge“ ist dort erledigt.
-            "zeilen": sorted({z.segment_id for w in alle for z in w.zitate}),
+            "zeilen": sorted({z.segment_id for w in self.speicher.alle() for z in w.zitate}),
             "gesperrt": self._laeuft(),
-            "forge": kurz,
-            "sammeln": (souffleur_status or {}).get("forge") if self._laeuft() else None,
-            "ergebnis": ergebnis,
             "grund": grund,
             "paket": None,
         }
@@ -499,10 +725,11 @@ def haenge_routen_an(app, modus: ForgeModus) -> None:
             raise HTTPException(409, str(exc)) from exc
         return JSONResponse({"ok": True, **ergebnis, "forge_modus": modus.status()})
 
-    @app.post("/api/forge/build/vorschau")
-    def api_forge_build_vorschau():
+    @app.post("/api/forge/build/analyse")
+    def api_forge_build_analyse():
+        """„Build“: startet die Analyse und antwortet sofort - das Ergebnis kommt mit dem Status."""
         try:
-            stand = modus.vorschau()
+            stand = modus.build()
         except ForgeFehler as exc:
             raise HTTPException(409, str(exc)) from exc
         return JSONResponse({"ok": True, "forge_modus": stand})
@@ -534,8 +761,9 @@ def haenge_routen_an(app, modus: ForgeModus) -> None:
 
 
 __all__ = [
+    "ANALYSIERT",
     "BAUT",
-    "SAMMELT",
+    "BEREIT",
     "VORSCHAU",
     "AnderesProjekt",
     "ForgeModus",
