@@ -30,6 +30,7 @@ from audioscribe.souffleur import markierung as mk
 from audioscribe.souffleur import mitdenker as md_modul
 from audioscribe.souffleur import prompt as prompt_modul
 from audioscribe.souffleur import wiki as wiki_modul
+from audioscribe.souffleur import wuensche as wunsch_modul
 from audioscribe.souffleur.ki import KiAuftrag, KiDienst, KiFehler, KiStatus
 from audioscribe.souffleur.konfig import SouffleurKonfig
 from audioscribe.souffleur.uhr import SitzungsUhr
@@ -39,6 +40,7 @@ Log = Callable[[str], None]
 DIAGNOSE_DATEI = "souffleur-diagnose.jsonl"
 _TICK_S = 0.25
 _MIN_INHALTSWOERTER = 4
+_MIN_INHALTSWOERTER_FORGE = 2  # Forge-Modus (REQ-18, Kriterium 13): ein kurzer Wunsch fällt nicht durch
 _FEHLER_PAUSE_S = 60.0
 _FEHLER_FOLGE_MAX = 3
 _DEDUP_FENSTER_S = 180.0
@@ -68,8 +70,15 @@ class Souffleur:
         leitfaden: lf_modul.Leitfaden | None = None,
         erkenne: Callable[[Path], str] | None = None,
         mitdenk_ki: KiDienst | None = None,
+        forge: wunsch_modul.Speicher | None = None,
     ) -> None:
         self.konfig = konfig
+        # Forge-Modus (REQ-18): Ist ein Speicher gesetzt, sammelt der Abgleich je Fenster zusätzlich
+        # Wünsche dorthin. Der Speicher gehört dem Server und hat eine eigene Sperre; Forge selbst
+        # ruft der Souffleur nie auf.
+        self._forge = forge
+        self._forge_nicht: set[int] = set()  # Segmente von vor dem Einschalten: nicht rückwirkend
+        self._sofort = False  # „jetzt auswerten“: das angefangene Fenster einmal wie am Ende schließen
         # Vorbereitung des Moderators (leitfaden.py) - Checkliste, kein Wissen.
         self._leitfaden = leitfaden
         self.ki = ki
@@ -119,6 +128,8 @@ class Souffleur:
                 return
             self._gestartet = True
             self.session_dir = Path(session_dir)
+            if self._forge is not None:
+                self._forge.setze_sitzung(self.session_dir)
         self._uebernehme_stand()
         self._log(f"Souffleur: {self.ki_status.meldung}")
         with self._lock:
@@ -354,6 +365,27 @@ class Souffleur:
         self._bilder_gezeigt.update(b.id for b in kandidaten)
         return kandidaten, neu
 
+    def setze_forge(self, speicher: wunsch_modul.Speicher | None) -> None:
+        """Forge-Modus in laufender Sitzung einschalten (REQ-18, Kriterium 3a) - nach dem Muster
+        von ``wechsle_wiki``: Aufnahme und Abgleich laufen weiter. Gesammelt wird ab dem nächsten
+        Fenster; was schon im angefangenen Fenster liegt, wird nicht rückwirkend ausgewertet."""
+        with self._lock:
+            self._forge = speicher
+            self._forge_nicht = {int(s["id"]) for s in self._fenster} if speicher is not None else set()
+            if speicher is not None and self.session_dir is not None:
+                speicher.setze_sitzung(self.session_dir)
+        if speicher is not None:
+            self._log(tr("Souffleur: Forge-Modus eingeschaltet – sammelt ab dem nächsten Fenster"))
+
+    def werte_jetzt_aus(self) -> None:
+        """Das angefangene Fenster sofort auswerten, ohne auf sein reguläres Ende zu warten
+        (REQ-18, Kriterium 20). Kehrt sofort zurück; die Auswertung läuft im Thread des Souffleurs."""
+        with self._lock:
+            if self._beendet or not self._fenster:
+                return
+            self._sofort = True
+        self._wecker.set()
+
     def setze_aktiv(self, aktiv: bool) -> None:
         with self._lock:
             self._aktiv = bool(aktiv)
@@ -418,7 +450,9 @@ class Souffleur:
         k = self.konfig
         with self._lock:
             if not self._fenster:
+                self._sofort = False
                 return []
+            final = final or self._sofort
             if self._wiki_laedt and not final:
                 return []  # erst mit Wiki beurteilen - sonst liefe der Anfang ohne Belege
             erstes, letztes = self._fenster[0], self._fenster[-1]
@@ -433,6 +467,8 @@ class Souffleur:
             # Fenster einfach dicht aufeinander.
             n = min(len(self._fenster), k.fenster_max_segmente)
             fenster, self._fenster = self._fenster[:n], self._fenster[n:]
+            if not self._fenster:
+                self._sofort = False
             return fenster
 
     def _verarbeite(self, fenster: list[dict]) -> None:
@@ -449,6 +485,13 @@ class Souffleur:
                 [{"id": p.id, "text": p.text, "status": p.status} for p in lf.offene()] if lf is not None else []
             )
             bilder, bild_neu = self._bilder_fuer(float(fenster[0]["start"]), float(fenster[-1]["end"]))
+            # Forge-Modus: nur für Fenster, die ganz nach dem Einschalten begonnen haben.
+            forge = self._forge
+            if forge is not None and self._forge_nicht:
+                if any(int(s["id"]) in self._forge_nicht for s in fenster):
+                    forge = None
+                else:
+                    self._forge_nicht = set()
         mit_lf = bool(lf_punkte)
         mit_bildern = bool(bilder)
         bilder_prompt = [{"id": b.id, "t": b.t, "kind": b.kind, "text": b.text[:_BILD_PROMPT_MAX]} for b in bilder]
@@ -464,7 +507,8 @@ class Souffleur:
         # Vorfilter gegen Smalltalk-Fetzen - eine Frage ist aber immer einen Aufruf wert, und
         # solange ein Leitfaden-Punkt angesprochen ist, auch eine kurze Zusage ("machen wir so").
         schwebend = any(p["status"] == lf_modul.ANGESPROCHEN for p in lf_punkte)
-        if "?" not in text and not schwebend and not bild_neu and _inhaltswoerter(text) < _MIN_INHALTSWOERTER:
+        mindestens = _MIN_INHALTSWOERTER_FORGE if forge is not None else _MIN_INHALTSWOERTER
+        if "?" not in text and not schwebend and not bild_neu and _inhaltswoerter(text) < mindestens:
             self._diagnose({**diag, "uebergangen": "zu_kurz"})
             return
         if self.ki is None:
@@ -519,8 +563,14 @@ class Souffleur:
             )
         if ausgelassen:
             diag["leitfaden_ausgelassen"] = ausgelassen
+        # Forge-Modus: derselbe eine Aufruf trägt Bestandsbild und offene Wünsche (Kriterium 10).
+        mit_forge = forge is not None
+        forge_kontext: dict | None = None
+        if forge is not None:
+            bestandsbild, offene_wuensche = forge.kontext()
+            forge_kontext = {"bestandsbild": bestandsbild, "wuensche": offene_wuensche}
         auftrag = KiAuftrag(
-            system=prompt_modul.system_prompt(mit_leitfaden=mit_lf, mit_bildern=mit_bildern),
+            system=prompt_modul.system_prompt(mit_leitfaden=mit_lf, mit_bildern=mit_bildern, mit_forge=mit_forge),
             prompt=prompt_modul.baue_prompt(
                 fenster,
                 kontext=kontext,
@@ -529,8 +579,9 @@ class Souffleur:
                 wiki_verknuepft=wiki is not None,
                 leitfaden=lf_text if mit_lf else "",
                 bilder=bilder_prompt,
+                forge=forge_kontext,
             ),
-            schema=prompt_modul.schema(mit_leitfaden=mit_lf, mit_bildern=mit_bildern),
+            schema=prompt_modul.schema(mit_leitfaden=mit_lf, mit_bildern=mit_bildern, mit_forge=mit_forge),
             kontext={
                 "art": "abgleich",
                 "segmente": fenster,
@@ -538,6 +589,7 @@ class Souffleur:
                 "glossar": glossar,
                 **({"leitfaden": lf_punkte} if mit_lf else {}),
                 **({"bilder": bilder_prompt} if mit_bildern else {}),
+                **({"forge": forge_kontext} if forge_kontext is not None else {}),
             },
             timeout_s=self.konfig.ki_timeout_s,
         )
@@ -566,6 +618,15 @@ class Souffleur:
             self._ki_meldung = ""
 
         je_id = {int(s["id"]): s for s in fenster}
+        # Wünsche zuerst und für sich: Ein fehlerhaftes Feld verwirft nur die Wünsche dieses
+        # Fensters, nie seine Hinweise (Kriterium 15). In die Diagnose geht nur ihre Zahl.
+        wunsch_zahlen: dict | None = None
+        if forge is not None:
+            try:
+                wunsch_zahlen = forge.uebernehme(antwort.daten.get("wuensche"), je_id)
+            except Exception as exc:  # noqa: BLE001 - die Wünsche dürfen das Fenster nie kosten
+                wunsch_zahlen = {"fehlerhaft": 1}
+                self._log(tr("Souffleur: Wünsche dieses Fensters verworfen ({art})", art=type(exc).__name__))
         fund_je_id = {f["id"]: (f, fundstellen[i]) for i, f in enumerate(fmit)}
         bild_je_id = {b.id: b for b in bilder}
         neue: list[mk.Markierung] = []
@@ -627,6 +688,7 @@ class Souffleur:
                 "verworfen": verworfen,
                 "uebergangen": antwort.daten.get("uebergangen", []),
                 **({"leitfaden": punkte_neu, "leitfaden_verworfen": punkte_verworfen} if mit_lf else {}),
+                **({"wuensche": wunsch_zahlen} if wunsch_zahlen is not None else {}),
                 **({"verbrauch": antwort.verbrauch.als_dict()} if antwort.verbrauch is not None else {}),
             }
         )
@@ -1041,6 +1103,7 @@ class Souffleur:
         with self._lock:
             zustand = self._ki_zustand()
             return {
+                **({"forge": self._forge_status(zustand)} if self._forge is not None else {}),
                 "mitdenken": mitdenken,
                 "aktiv": self._aktiv,
                 "beendet": self._beendet,
@@ -1067,6 +1130,20 @@ class Souffleur:
                 "leitfaden": self._leitfaden.als_dict() if self._leitfaden is not None else None,
                 "uhr": self.uhr.jetzt(),
             }
+
+    def _forge_status(self, ki_zustand: str) -> dict:
+        """Forge-Modus: wird gesammelt - und wenn nicht, warum (Kriterium 15). Aufruf unter Lock."""
+        if self._beendet:
+            grund, text = "beendet", tr("Sitzung beendet – es wird nicht mehr gesammelt.")
+        elif not self._aktiv:
+            grund, text = "souffleur_aus", tr("Der Souffleur ist ausgeschaltet – es wird nicht gesammelt.")
+        elif ki_zustand == "fehlt":
+            grund, text = "keine_ki", tr("Kein KI-Dienst – es wird nicht gesammelt.")
+        elif ki_zustand == "pause":
+            grund, text = "ki_pause", tr("Der KI-Dienst pausiert nach Fehlern – es wird gerade nicht gesammelt.")
+        else:
+            return {"sammelt": True, "grund": None, "meldung": ""}
+        return {"sammelt": False, "grund": grund, "meldung": text}
 
     def status_text(self) -> str:
         s = self.status()

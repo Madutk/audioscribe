@@ -233,6 +233,8 @@ _GEKLAERT = (
     "decided",
     "settled",
 )
+# Forge-Modus: Signalwörter eines Wunsches - als ganzes Wort bzw. Wortfolge.
+_WUNSCH_RE = re.compile(r"\b(?:soll|sollte|brauchen wir|should|we need)\b")
 _VORSCHLAG = ("man könnte", "wir könnten", "vielleicht sollten wir", "we could", "maybe we should")
 _STOPP = {
     "der",
@@ -388,7 +390,46 @@ class AttrappeKi:
         daten = {"befunde": befunde[:4], "uebergangen": uebergangen}
         if "leitfaden" in kontext:
             daten["punkte"] = self._punkte(kontext)
+        if "forge" in kontext:
+            daten["wuensche"] = self._wuensche(kontext)
         return daten
+
+    @staticmethod
+    def _wuensche(kontext: dict) -> list[dict] | str:
+        """Forge-Modus (REQ-18): Wünsche nach festen Regeln, je Segment die erste zutreffende.
+        „Passt zu“ heißt: mindestens zwei gemeinsame Inhaltswörter mit dem Satz eines offenen
+        Wunsches aus dem Kontext; bei mehreren der mit den meisten, bei Gleichstand der ältere.
+        Die Attrappe kürzt nichts - weder auf drei Einträge noch den Satz; das ist Sache des Kerns."""
+        offene: list[dict] = (kontext.get("forge") or {}).get("wuensche") or []
+        out: list[dict] = []
+
+        def passt(text: str) -> dict | None:
+            woerter = _woerter(text)
+            bester, score = None, 1
+            for w in offene:
+                gemeinsam = len(woerter & _woerter(str(w.get("satz", ""))))
+                if gemeinsam > score:
+                    bester, score = w, gemeinsam
+            return bester
+
+        for seg in kontext.get("segmente", []):
+            text = str(seg.get("text", "")).strip()
+            unten = text.lower()
+            eintrag = {"segment_id": seg["id"], "zitat": text, "satz": text, "rueckfrage": None, "bezug": None}
+            if "ATTRAPPE ERFINDE" in text:
+                out.append({**eintrag, "wirkung": "neu", "zitat": "frei erfunden, steht nirgends"})
+            elif "ATTRAPPE KAPUTT" in text:
+                return "kaputt"
+            elif "doch nicht" in unten:
+                if (ziel := passt(text)) is not None:
+                    out.append({**eintrag, "wirkung": "zurueckgenommen", "satz": "", "bezug": ziel["id"]})
+            elif "genauer gesagt" in unten:
+                ziel = passt(text)
+                out.append({**eintrag, "wirkung": "schaerft", "bezug": ziel["id"] if ziel is not None else "W999"})
+            elif _WUNSCH_RE.search(unten):
+                rueckfrage = "Was genau ist gemeint?" if "irgendwie" in unten else None
+                out.append({**eintrag, "wirkung": "neu", "rueckfrage": rueckfrage})
+        return out
 
     @staticmethod
     def _punkte(kontext: dict) -> list[dict]:

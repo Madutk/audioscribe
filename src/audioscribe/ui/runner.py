@@ -847,6 +847,15 @@ class LiveRunner(_ProcessRunner):
         with self._lock:
             return self._souffleur
 
+    def segment(self, segment_id: int) -> dict | None:
+        """Ein fertiges Segment der laufenden bzw. letzten Sitzung nach seiner Kennung - für „an
+        Forge“ (REQ-18): Den Wortlaut nimmt der Server von hier, nicht aus dem Aufruf."""
+        with self._lock:
+            for ev in self._events:
+                if ev.get("type") == "segment" and ev.get("id") == segment_id:
+                    return dict(ev)
+        return None
+
     def snapshot(self, offset: int = 0, ev_offset: int = 0) -> dict:
         with self._lock:
             lines, new_offset = self._lines_since(offset)
