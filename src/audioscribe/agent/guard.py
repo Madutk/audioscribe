@@ -9,6 +9,8 @@ die Skills Python-Skripte starten; wer das nicht will, schaltet es mit ``--no-ba
 
 from __future__ import annotations
 
+import os
+import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -176,6 +178,32 @@ def _glob_wurzel(muster: object, wurzel: Path) -> Path | None | bool:
     return _resolve(str(Path(*fest)), wurzel) or False
 
 
+# Dieselben Schutzoptionen wie alle Git-Aufrufe von Forge (ui/forge.py, GIT_OHNE_HOOKS): keine
+# Hooks, kein Dateisystem-Wächter. Hier wiederholt, weil die Oberfläche das Agentenpaket nicht lädt.
+_GIT_SCHUTZ: tuple[str, ...] = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false")
+
+
+def git_ignoriert(wurzel: Path, ziel: Path) -> bool | None:
+    """Ignoriert Git diesen Pfad im Projekt (``git check-ignore``)? ``None``, wenn es sich nicht
+    feststellen lässt (kein Git-Repo, Git fehlt, Zeitgrenze) - der Aufrufer verweigert dann."""
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    try:
+        lauf = subprocess.run(  # noqa: S603 - festes Kommando, der Pfad steht hinter "--"
+            ["git", *_GIT_SCHUTZ, "check-ignore", "-q", "--", str(ziel.relative_to(wurzel))],  # noqa: S607 - Git aus PATH wie in ui/forge.py
+            cwd=wurzel,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            env=env,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return {0: True, 1: False}.get(lauf.returncode)
+
+
 def check_forge_tool(
     tool: str,
     tool_input: Mapping[str, object],
@@ -187,8 +215,8 @@ def check_forge_tool(
 ) -> Entscheidung:
     """Schranke des Forge-Agenten (REQ-17, Kriterium 11) - fest im Code, kein Schalter lockert sie.
 
-    Keine Shell und kein Werkzeug, das ins Netz geht. Schreiben nur im Projekt und nie unter
-    ``.git/``. Lesen nur im Projekt, im Wiki-Ordner und genau die Dateien in ``bilder`` (die
+    Keine Shell und kein Werkzeug, das ins Netz geht. Schreiben nur im Projekt, nie unter
+    ``.git/`` und nie in eine Datei, die Git ignoriert. Lesen nur im Projekt, im Wiki-Ordner und genau die Dateien in ``bilder`` (die
     Standbilder, die mit einer Nachricht dieses Gesprächs mitgegangen sind). Jedes Werkzeug, das
     nicht auf der Liste steht, wird verweigert. ``nur_lesen``: der Lauf „Einlesen“ - nur
     ``Read``, ``Glob``, ``Grep``.
@@ -215,6 +243,20 @@ def check_forge_tool(
             )
         if _unter_git(target, wurzel):
             return Entscheidung(False, tr("Unter .git/ schreibt der Forge-Agent nie ({ziel}).", ziel=target))
+        ignoriert = git_ignoriert(wurzel, target)
+        if ignoriert is None:
+            return Entscheidung(
+                False, tr("Nicht prüfbar, ob Git {ziel} ignoriert – der Forge-Agent schreibt dann nicht.", ziel=target)
+            )
+        if ignoriert:
+            return Entscheidung(
+                False,
+                tr(
+                    "Git ignoriert {ziel} – dort schreibt der Forge-Agent nie (die Änderung wäre kein Commit "
+                    "und nicht zurücknehmbar).",
+                    ziel=target,
+                ),
+            )
         return Entscheidung(True)
 
     # Lesen: Projekt, Wiki-Ordner, mitgegangene Standbilder.

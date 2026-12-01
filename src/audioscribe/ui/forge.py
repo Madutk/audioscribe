@@ -4,9 +4,13 @@ Startbefehle selbst starten („Play“).
 * **Ein angeheftetes Projekt zur Zeit.** Auf der Platte (``<config_dir>/forge/forge.json``,
   atomar) steht nur, was „Zurücknehmen“ und ein Neustart brauchen: Ordner, Zusammenfassung,
   Startbefehle, Zustand, Branch, Kennung der Claude-Sitzung und je Nachricht Kennung, Zustand,
-  Commit, Stand davor, Zeit. **Nie auf die Platte** kommen der Wortlaut von Nachrichten und
-  Antworten, der Verlauf der Werkzeugaufrufe und die Ausgabe von Startbefehlen - sie leben im
-  Speicher des Servers.
+  Commit, Stand davor, Zeit. **Forge selbst schreibt** den Wortlaut von Nachrichten und
+  Antworten, den Verlauf der Werkzeugaufrufe und die Ausgabe von Startbefehlen **nie auf die
+  Platte** - bei Forge leben sie im Speicher des Servers. Das gilt nur für Forge: Claude Code
+  legt seine Sitzung selbst ab, außerhalb von Forge.
+* **Zurückgesetzt wird nur, was Forge gehört:** ``reset --hard`` und ``clean`` laufen nur, wenn
+  ``HEAD`` auf dem Forge-Branch und genau auf dem Stand vor der Nachricht steht. Sonst fasst
+  Forge das Projekt nicht an und sagt das im Grund.
 * **Git führt der Server aus, nie der Agent**, und immer ohne Hooks (ADR-014: kein Code läuft,
   den der Agent geschrieben hat). Nie ``push``, ``fetch``, ``pull`` oder ``remote``.
 * **Der Agent läuft je Lauf als eigener Kindprozess** (``audioscribe forge-agent``); den Auftrag
@@ -69,7 +73,9 @@ PLAY_ZEILEN = 2000
 _MAX_VERLAUF = 2000  # Zeilen je Lauf im Speicher
 BETREFF_MAX = 60
 
-GIT_OHNE_HOOKS: tuple[str, ...] = ("-c", f"core.hooksPath={os.devnull}")
+# Jeder Git-Aufruf: ohne Hooks und ohne Dateisystem-Wächter (der wäre ein Programm, das Git startet).
+GIT_OHNE_HOOKS: tuple[str, ...] = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false")
+LOKALE_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost"})
 GIT_VERBOTEN: frozenset[str] = frozenset({"push", "fetch", "pull", "remote"})
 GIT_GRENZE_S = 60.0
 # Zeitgrenze eines Agentenlaufs: danach wird er beendet und die Nachricht ist gescheitert.
@@ -201,6 +207,80 @@ def pruefe_startbefehle(befehle: object) -> list[dict]:
     return sauber
 
 
+# Lokale Git-Konfiguration, die Programme einträgt, die Git von sich aus startet (REQ-17,
+# Kriterium 4). Schlüssel klein geschrieben, wie Git sie ausgibt; der mittlere Teil ist frei.
+_GIT_PROGRAMME: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(muster, re.I | re.S)
+    for muster in (
+        r"filter\..+",
+        r"core\.(hookspath|sshcommand|pager|editor)",
+        r"merge\..+\.driver",
+        r"diff\..+\.(textconv|command)",
+        r"diff\.external",
+        r"include\..+",
+        r"includeif\..+",
+        r"alias\..+",
+        r"gpg\.program",
+        r"credential\.(.+\.)?helper",
+    )
+)
+_SITZUNG_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+
+
+def ausfuehrende_eintraege(liste: str) -> list[str]:
+    """Aus ``git config --local --list -z``: die Schlüssel, die Programme eintragen."""
+    funde: list[str] = []
+    for eintrag in liste.split("\0"):
+        if not eintrag.strip():
+            continue
+        schluessel, _, wert = eintrag.partition("\n")
+        schluessel = schluessel.strip()
+        if schluessel.lower() == "core.fsmonitor":
+            gefunden = wert.strip().lower() not in ("", "false")
+        else:
+            gefunden = any(m.fullmatch(schluessel) for m in _GIT_PROGRAMME)
+        if gefunden and schluessel not in funde:
+            funde.append(schluessel)
+    return funde
+
+
+def loesche_claude_sitzungen(projekt: str, kennungen: Sequence[str]) -> list[str]:
+    """Die Sitzungsdateien löschen, die Claude Code zu diesen Kennungen selbst abgelegt hat
+    (``~/.claude/projects/<Ordner zum Projekt>/<Kennung>.jsonl``) - über ``delete_session`` des
+    Agent SDK. Das entfernt genau die Datei der Kennung (und, falls vorhanden, deren eigenen
+    Unterordner mit Unteragenten-Verläufen), nie den Ordner, nie ``memory``, nie eine andere
+    Sitzung. Liefert die Kennungen, die sich **nicht** löschen ließen, je mit Grund; eine schon
+    fehlende Datei ist kein Fehler."""
+    echte = [k for k in dict.fromkeys(kennungen) if isinstance(k, str) and _SITZUNG_RE.match(k)]
+    if not echte:
+        return []
+    try:
+        from claude_agent_sdk import delete_session
+    except ModuleNotFoundError:
+        return [tr("{kennung}: das Claude Agent SDK fehlt", kennung=k) for k in echte]
+    fehler: list[str] = []
+    for kennung in echte:
+        try:
+            delete_session(kennung, directory=projekt)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as exc:
+            fehler.append(f"{kennung}: {exc}")
+    return fehler
+
+
+def host_erlaubt(host: str | None, port: int | None) -> bool:
+    """Darf eine Anfrage mit diesem ``Host``-Kopf an Forge? Nur ``127.0.0.1`` oder ``localhost``,
+    mit dem Port des Servers oder ohne. Über „Play“ läuft eine Shell-Zeile - eine fremde Seite, die
+    ihren Namen auf diesen Rechner zeigen lässt, darf die Routen nicht erreichen."""
+    teile = (host or "").strip().lower().rsplit(":", 1)
+    if teile[0] not in LOKALE_HOSTS:
+        return False
+    if len(teile) == 1:
+        return True
+    return teile[1].isdigit() and port is not None and int(teile[1]) == port
+
+
 def betreff(text: str) -> str:
     """Betreff des Commits: ``forge: `` + erste Zeile der Nachricht, auf 60 Zeichen gekürzt."""
     erste = next((z.strip() for z in text.splitlines() if z.strip()), "")
@@ -218,8 +298,16 @@ class Stand:
     zustand: str = EINLESEN
     branch: str | None = None
     sitzung: str | None = None  # Kennung der Claude-Sitzung des laufenden Gesprächs
+    # Alle Kennungen, die Claude Code für dieses Anheften vergeben hat - damit Forge genau deren
+    # Sitzungsdateien löschen kann („Neues Gespräch“: die des Gesprächs; „Lösen“: alle).
+    sitzungen_einlesen: list[str] = field(default_factory=list)
+    sitzungen_gespraech: list[str] = field(default_factory=list)
+    sitzungen_alt: list[str] = field(default_factory=list)  # frühere Gespräche, Löschen gescheitert
     nachrichten: list[dict] = field(default_factory=list)  # id, zustand, commit, vorher, zeit, zurueck
     pid: int | None = None  # laufender Agent - damit der nächste Start ein übrig gebliebenes Kind findet
+    # Die Änderungen der vorigen Antwort wurden verworfen; die nächste Nachricht derselben
+    # Claude-Sitzung sagt es dem Agenten.
+    verworfen: bool = False
 
     @classmethod
     def aus_dict(cls, daten: object) -> Stand | None:
@@ -294,8 +382,19 @@ class Forge:
         self.basis.mkdir(parents=True, exist_ok=True)
         _atomar(self.datei, json.dumps(asdict(self._stand), ensure_ascii=False, indent=2) + "\n")
 
-    def _vergiss(self) -> None:
-        """Anheften samt Gespräch entfernen. Aufrufer hält den Lock."""
+    def _vergiss(self) -> str | None:
+        """Anheften samt Gespräch entfernen, dazu die Sitzungsdateien von Claude Code zu allen
+        Kennungen dieses Anheftens. Liefert eine Meldung, wenn sich davon etwas nicht löschen
+        ließ. Aufrufer hält den Lock."""
+        meldung = None
+        if self._stand is not None:
+            s = self._stand
+            kennungen = [*s.sitzungen_einlesen, *s.sitzungen_gespraech, *s.sitzungen_alt, s.sitzung or ""]
+            meldung = _loesch_meldung(loesche_claude_sitzungen(s.projekt, kennungen))
+        self._vergiss_speicher()
+        return meldung
+
+    def _vergiss_speicher(self) -> None:
         self._stand = None
         self._info.clear()
         self._einlesen = {"zeilen": [], "verbrauch": None}
@@ -318,8 +417,12 @@ class Forge:
         if stand.zustand == EINLESEN:
             # Der Server endete beim Einlesen: Der Agent durfte nur lesen, nichts ist zurückzusetzen.
             _beende_pid(stand.pid)
-            self._vergiss()
-            self._meldung = tr("Das Einlesen wurde unterbrochen (AudioScribe beendet) – bitte neu anheften.")
+            rest = self._vergiss()
+            self._meldung = " ".join(
+                t
+                for t in (tr("Das Einlesen wurde unterbrochen (AudioScribe beendet) – bitte neu anheften."), rest)
+                if t
+            )
             return
         if any(n["zustand"] == LAEUFT for n in stand.nachrichten):
             # Kriterium 26: erst zurücksetzen, dann ist ein neuer „Run“ möglich.
@@ -340,16 +443,11 @@ class Forge:
         for n in stand.nachrichten:
             if n["zustand"] != LAEUFT:
                 continue
-            grund = tr("AudioScribe wurde beendet, während der Agent arbeitete; das Projekt ist zurückgesetzt.")
-            try:
-                self._zuruecksetzen(projekt, str(n.get("vorher") or ""))
-            except (GitFehler, ForgeFehler) as exc:
-                grund = tr(
-                    "AudioScribe wurde beendet, während der Agent arbeitete. Zurücksetzen gescheitert: {fehler}",
-                    fehler=exc,
-                )
+            hindernis = self._setze_zurueck(projekt, stand.branch, str(n.get("vorher") or ""))
+            grund = _mit_ruecksetzung(tr("AudioScribe wurde beendet, während der Agent arbeitete."), hindernis)
             with self._lock:
                 n["zustand"] = ABGEBROCHEN
+                stand.verworfen = stand.verworfen or hindernis is None
                 self._info.setdefault(n["id"], _leere_info())["grund"] = grund
         with self._lock:
             stand.pid = None
@@ -368,6 +466,8 @@ class Forge:
         if self._arbeit is not None:
             raise ForgeFehler(_arbeit_text(self._arbeit))
         self._arbeit = arbeit
+        # Ab hier zählt ein „Stop“ - auch wenn das Kind noch nicht gestartet ist.
+        self._stop = False
 
     def _frei(self) -> None:
         with self._lock:
@@ -424,6 +524,24 @@ class Forge:
                 )
             )
 
+    def _pruefe_git_konfiguration(self, projekt: Path) -> None:
+        """Ablehnen, wenn die **lokale** Git-Konfiguration des Projekts Programme einträgt, die Git
+        von sich aus startet. Gelesen wird nur (``git config --local --list``); die globale
+        Konfiguration des Rechners wird weder geprüft noch geändert."""
+        try:
+            liste = self.git(projekt, "config", "--local", "--list", "-z")
+        except GitFehler as exc:
+            raise ForgeFehler(tr("Git-Konfiguration nicht lesbar: {fehler}", fehler=exc)) from exc
+        funde = ausfuehrende_eintraege(liste)
+        if funde:
+            raise ForgeFehler(
+                tr(
+                    "Die lokale Git-Konfiguration des Projekts trägt Programme ein, die Git von sich aus "
+                    "startet: {eintraege}. Mit solchen Einträgen arbeitet Forge nicht in dem Projekt.",
+                    eintraege=", ".join(funde),
+                )
+            )
+
     def _pruefe_branch(self, projekt: Path, branch: str) -> None:
         kopf = self.git(projekt, "symbolic-ref", "--short", "-q", "HEAD", check=False).strip()
         if kopf != branch:
@@ -435,12 +553,45 @@ class Forge:
                 )
             )
 
-    def _zuruecksetzen(self, projekt: Path, vorher: str) -> None:
-        """Stand vor der Nachricht: verfolgte Dateien zurück, neue nicht ignorierte Dateien weg."""
-        if not vorher:
-            raise ForgeFehler(tr("Der Stand vor der Nachricht ist nicht bekannt."))
-        self.git(projekt, "reset", "--hard", vorher)
-        self.git(projekt, "clean", "-fd")
+    def _hindernis(self, projekt: Path, branch: str | None, vorher: str) -> str | None:
+        """Warum Forge das Projekt gerade nicht anfassen darf - ``None``, wenn ``HEAD`` auf dem
+        Forge-Branch und genau auf dem Stand vor der Nachricht steht. Alles andere ist Arbeit des
+        Menschen (anderer Branch, eigene Commits), die weder zurückgesetzt noch überschrieben wird."""
+        if not vorher or not branch:
+            return tr("der Stand vor der Nachricht ist nicht bekannt")
+        kopf_stand = self.git(projekt, "rev-parse", "HEAD").strip()
+        kopf = self.git(projekt, "symbolic-ref", "--short", "-q", "HEAD", check=False).strip()
+        if kopf != branch:
+            return tr(
+                "das Projekt steht auf dem Branch {kopf}, nicht auf dem Forge-Branch {branch}",
+                kopf=kopf or "?",
+                branch=branch,
+            )
+        if kopf_stand != vorher:
+            return tr("auf dem Forge-Branch {branch} gibt es neue Commits seit dieser Nachricht", branch=branch)
+        return None
+
+    def _fremder_stand(self, projekt: Path, branch: str | None, vorher: str) -> bool:
+        """Steht ``HEAD`` nachweislich nicht mehr dort, wo Forge ihn gelassen hat?"""
+        try:
+            return self._hindernis(projekt, branch, vorher) is not None
+        except (GitFehler, ForgeFehler):
+            return False  # Git läuft nicht: nichts nachgewiesen
+
+    def _setze_zurueck(self, projekt: Path, branch: str | None, vorher: str) -> str | None:
+        """Stand vor der Nachricht herstellen: verfolgte Dateien zurück, neue nicht ignorierte
+        Dateien weg - nur, wenn nichts dagegen spricht (``_hindernis``). Liefert ``None``, wenn
+        zurückgesetzt wurde; sonst den Grund, warum **nicht** (dann ist nichts angefasst oder der
+        Git-Schritt ist gescheitert). Wirft nie."""
+        try:
+            hindernis = self._hindernis(projekt, branch, vorher)
+            if hindernis is not None:
+                return hindernis
+            self.git(projekt, "reset", "--hard", vorher)
+            self.git(projekt, "clean", "-fd")
+        except (GitFehler, ForgeFehler) as exc:
+            return " ".join(str(exc).split())[:300] or type(exc).__name__
+        return None
 
     # --- Abfragen ---------------------------------------------------------------------------
 
@@ -580,7 +731,6 @@ class Forge:
             with self._lock:
                 self._stand = stand
                 self._meldung = None
-                self._stop = False
                 self._einlesen = {"zeilen": [], "verbrauch": None}
                 self._speichern()
         except BaseException:
@@ -601,6 +751,8 @@ class Forge:
             raise ForgeFehler(
                 tr("Der Ordner ist nicht die Wurzel eines Git-Repos (die liegt in {wurzel}).", wurzel=wurzel)
             )
+        # Vor jedem Git-Aufruf, der Dateien anfasst: Filter und Ähnliches liefen sonst schon bei 'status'.
+        self._pruefe_git_konfiguration(pfad)
         try:
             self.git(pfad, "rev-parse", "--verify", "-q", "HEAD")
         except GitFehler as exc:
@@ -638,8 +790,8 @@ class Forge:
                 if not (self._ende and not self._stop):
                     if grund is not None or self._stand is None:
                         # Nichts bleibt angeheftet.
-                        self._vergiss()
-                        self._meldung = grund
+                        rest = self._vergiss()
+                        self._meldung = " ".join(t for t in (grund, rest) if t) or None
                     else:
                         assert geprueft is not None  # noqa: S101 - Typ-Verengung: ohne Grund gibt es ein Ergebnis
                         self._stand.zusammenfassung, self._stand.startbefehle = geprueft
@@ -688,8 +840,7 @@ class Forge:
             else:
                 einlesen = False
                 play = self._play_proc if self._play["exit_code"] is None else None
-                self._vergiss()
-                self._meldung = None
+                self._meldung = self._vergiss()
                 # Auch die gehaltene Ausgabe des letzten Startbefehls gehört zum Anheften.
                 self._play_proc = None
                 self._play = {"befehl": "", "adresse": "", "exit_code": None, "gestartet": None}
@@ -715,6 +866,8 @@ class Forge:
             self._belege(ARBEIT_NACHRICHT)
         try:
             projekt = Path(stand.projekt)
+            # Die Konfiguration kann sich seit dem Anheften geändert haben.
+            self._pruefe_git_konfiguration(projekt)
             self._pruefe_sauber(projekt)
             sitzung, alle, gewaehlt = self._waehle_bilder(bilder)
             try:
@@ -748,7 +901,6 @@ class Forge:
                 if sitzung is not None:
                     self._bild_basis = {str(sitzung): {b["name"] for b in alle}}
                 self._gespraech_offen = True
-                self._stop = False
                 # Kriterium 26: Der Stand vor der Nachricht steht auf der Platte, bevor der Agent startet.
                 self._speichern()
                 auftrag = {
@@ -761,7 +913,11 @@ class Forge:
                     "resume": stand.sitzung,
                     "sitzungsordner": str(sitzung) if sitzung is not None else None,
                     "zusammenfassung": stand.zusammenfassung,
+                    # Nur in derselben Claude-Sitzung: Der Agent glaubt sonst, seine Änderungen stünden noch.
+                    "verworfen": bool(stand.verworfen and stand.sitzung),
                 }
+                stand.verworfen = False
+                self._speichern()
         except BaseException:
             self._frei()
             raise
@@ -786,9 +942,12 @@ class Forge:
         with self._lock:
             info = self._info.setdefault(eintrag["id"], _leere_info())
         projekt = Path(auftrag["projekt"])
-        zustand, grund, commit = GESCHEITERT, None, None
+        zustand, grund, commit, meldung = GESCHEITERT, None, None, None
         dateien: list[str] = []
         offen_lassen = False
+        verworfen = False  # die Änderungen dieser Antwort wurden zurückgesetzt
+        with self._lock:
+            branch = self._stand.branch if self._stand is not None else None
         try:
             code, fehler = self._kind(auftrag, info, NACHRICHT_GRENZE_S, {})
             with self._lock:
@@ -800,37 +959,53 @@ class Forge:
                 return
             if gestoppt or code != 0:
                 zustand = ABGEBROCHEN if gestoppt else GESCHEITERT
-                grund = (
-                    tr("Vom Moderator gestoppt; das Projekt ist zurückgesetzt.")
+                anlass = (
+                    tr("Vom Moderator gestoppt.")
                     if gestoppt
-                    else tr(
-                        "Der Lauf ist gescheitert ({grund}); das Projekt ist zurückgesetzt.",
-                        grund=fehler or tr("Exit-Code {code}", code=code),
-                    )
+                    else tr("Der Lauf ist gescheitert ({grund}).", grund=fehler or tr("Exit-Code {code}", code=code))
                 )
-                self._zuruecksetzen(projekt, eintrag["vorher"])
+                hindernis = self._setze_zurueck(projekt, branch, eintrag["vorher"])
+                if hindernis is not None and self._fremder_stand(projekt, branch, eintrag["vorher"]):
+                    # Der Mensch hat inzwischen selbst gearbeitet (anderer Branch, eigene Commits).
+                    zustand = GESCHEITERT
+                verworfen = hindernis is None
+                grund = _mit_ruecksetzung(anlass, hindernis)
             elif not self.git(projekt, "status", "--porcelain").strip():
                 zustand = OHNE_AENDERUNG
+            elif (hindernis := self._hindernis(projekt, branch, eintrag["vorher"])) is not None:
+                # Kein Commit auf einen Stand, der nicht mehr der von Forge ist - und kein Zurücksetzen.
+                grund = tr(
+                    "Der Agent ist fertig, aber es gibt keinen Commit: {hindernis}. Das Projekt wurde NICHT "
+                    "zurückgesetzt – seine Änderungen liegen ungesichert im Arbeitsordner.",
+                    hindernis=hindernis,
+                )
             else:
                 try:
                     self.git(projekt, "add", "-A")
                     self.git(projekt, "commit", "--no-verify", "-m", betreff(auftrag["nachricht"]))
-                    commit = self.git(projekt, "rev-parse", "HEAD").strip()
-                    dateien = [
-                        z for z in self.git(projekt, "show", "--name-only", "--format=", commit).splitlines() if z
-                    ]
-                    if self.git(projekt, "status", "--porcelain").strip():
-                        raise GitFehler(["git", "status"], tr("Der Stand ist nach dem Commit nicht sauber."))
-                    zustand = ERLEDIGT
                 except GitFehler as exc:
-                    commit, dateien = None, []
-                    grund = tr("Der Commit ist gescheitert ({grund}); das Projekt ist zurückgesetzt.", grund=exc)
-                    self._zuruecksetzen(projekt, eintrag["vorher"])
+                    hindernis = self._setze_zurueck(projekt, branch, eintrag["vorher"])
+                    verworfen = hindernis is None
+                    grund = _mit_ruecksetzung(tr("Der Commit ist gescheitert ({grund}).", grund=exc), hindernis)
+                else:
+                    zustand = ERLEDIGT
+                    commit = self.git(projekt, "rev-parse", "HEAD").strip()
+                    with contextlib.suppress(GitFehler):
+                        dateien = [
+                            z for z in self.git(projekt, "show", "--name-only", "--format=", commit).splitlines() if z
+                        ]
+                        if self.git(projekt, "status", "--porcelain").strip():
+                            meldung = tr("Nach dem Commit ist der Stand nicht sauber – bitte „git status“ ansehen.")
         except Exception as exc:  # noqa: BLE001 - der Lauf darf den Zustand nie offen lassen
-            # Auch das Zurücksetzen kann scheitern (Ordner weg, Git hängt): Der Grund steht im Verlauf.
-            zustand = ABGEBROCHEN if zustand == ABGEBROCHEN else GESCHEITERT
-            commit, dateien = None, []
-            grund = tr("Der Lauf ist gescheitert: {grund}", grund=exc)
+            # Etwa: Git läuft nicht (Ordner weg, kaputte Konfiguration). Ob zurückgesetzt wurde, ist
+            # hier nicht bekannt - also wird es auch nicht behauptet.
+            if zustand not in (ERLEDIGT, ABGEBROCHEN):
+                zustand = GESCHEITERT
+            if zustand != ERLEDIGT:
+                grund = tr(
+                    "Der Lauf ist gescheitert: {grund}. Das Projekt wurde NICHT zurückgesetzt.",
+                    grund=" ".join(str(exc).split())[:300],
+                )
         finally:
             with self._lock:
                 if not offen_lassen:
@@ -838,7 +1013,10 @@ class Forge:
                     eintrag["commit"] = commit
                     info["grund"] = grund
                     info["dateien"] = dateien
+                    if meldung is not None:
+                        info["meldung"] = meldung
                     if self._stand is not None:
+                        self._stand.verworfen = self._stand.verworfen or verworfen
                         self._stand.pid = None
                         self._speichern()
                 self._stop = False
@@ -862,7 +1040,14 @@ class Forge:
                 raise ForgeFehler(tr("Es ist kein eingelesenes Projekt angeheftet."))
             if self._arbeit is not None:
                 raise ForgeFehler(_arbeit_text(self._arbeit))
+            # Die Sitzungsdateien, die Claude Code zu diesem Gespräch abgelegt hat, gehen mit.
+            kennungen = [*stand.sitzungen_gespraech, *stand.sitzungen_alt, stand.sitzung or ""]
+            fehler = loesche_claude_sitzungen(stand.projekt, kennungen)
+            stand.sitzungen_alt = [f.split(":", 1)[0] for f in fehler]  # „Lösen“ versucht es noch einmal
+            stand.sitzungen_gespraech = []
+            self._meldung = _loesch_meldung(fehler)
             stand.sitzung = None
+            stand.verworfen = False
             self._info.clear()
             self._bilder_gespraech.clear()
             self._gespraech_offen = False
@@ -883,6 +1068,7 @@ class Forge:
             self._belege(ARBEIT_ZURUECK)
         try:
             projekt = Path(stand.projekt)
+            self._pruefe_git_konfiguration(projekt)
             self._pruefe_sauber(projekt)
             if stand.branch:
                 self._pruefe_branch(projekt, stand.branch)
@@ -919,7 +1105,11 @@ class Forge:
 
     def _kind(self, auftrag: dict, ziel: dict, grenze: float, ergebnis: dict) -> tuple[int, str | None]:
         """Einen Agentenlauf als Kindprozess ausführen. ``ziel`` bekommt Verlauf (``zeilen``) und
-        ``verbrauch``; liefert (Exit-Code, Fehlerzeile). Nichts davon wird geschrieben."""
+        ``verbrauch``; liefert (Exit-Code, Fehlerzeile). Forge schreibt nichts davon auf die Platte."""
+        with self._lock:
+            if self._stop or self._ende:
+                # „Stop“ kam, bevor das Kind lief: Der Agent startet gar nicht erst.
+                return -1, None
         if self._zaehler is not None:
             self._zaehler.beginne(QUELLE_FORGE)
         try:
@@ -970,11 +1160,18 @@ class Forge:
                     self._nimm_status(line[len(_STATUS_PREFIX) :], ziel)
                     continue
                 if line.startswith(_SITZUNG_PREFIX):
-                    if auftrag["art"] == ART_NACHRICHT:
-                        with self._lock:
-                            if self._stand is not None:
-                                self._stand.sitzung = line[len(_SITZUNG_PREFIX) :].strip() or None
-                                self._speichern()
+                    kennung = line[len(_SITZUNG_PREFIX) :].strip()
+                    with self._lock:
+                        if self._stand is not None and kennung:
+                            # Jede Kennung merken: Zu ihr legt Claude Code eine Sitzungsdatei ab.
+                            if auftrag["art"] == ART_NACHRICHT:
+                                self._stand.sitzung = kennung
+                                liste = self._stand.sitzungen_gespraech
+                            else:
+                                liste = self._stand.sitzungen_einlesen
+                            if kennung not in liste:
+                                liste.append(kennung)
+                            self._speichern()
                     continue
                 if line.startswith(_EINLESEN_PREFIX):
                     with contextlib.suppress(ValueError):
@@ -1108,6 +1305,22 @@ def _arbeit_text(arbeit: str) -> str:
     }.get(arbeit, arbeit)
 
 
+def _loesch_meldung(fehler: Sequence[str]) -> str | None:
+    if not fehler:
+        return None
+    return tr(
+        "Sitzungsdateien von Claude Code ließen sich nicht löschen ({liste}) – bitte unter ~/.claude/projects nachsehen.",
+        liste="; ".join(fehler),
+    )
+
+
+def _mit_ruecksetzung(anlass: str, hindernis: str | None) -> str:
+    """Grund im Verlauf: der Anlass und - wahrheitsgemäß - ob das Projekt zurückgesetzt ist."""
+    if hindernis is None:
+        return anlass + " " + tr("Das Projekt ist zurückgesetzt.")
+    return anlass + " " + tr("Das Projekt wurde NICHT zurückgesetzt: {grund}.", grund=hindernis)
+
+
 def _beende(proc: subprocess.Popen[str]) -> None:
     from audioscribe.ui.runner import _terminate
 
@@ -1117,7 +1330,12 @@ def _beende(proc: subprocess.Popen[str]) -> None:
 
 def _beende_pid(pid: int | None) -> None:
     """Ein übrig gebliebenes Kind eines früheren Servers beenden - nur, wenn die Nummer wirklich
-    noch einem Forge-Agenten gehört."""
+    noch einem Forge-Agenten gehört.
+
+    **Bekannte Lücke unter Windows:** Dort gibt es weder ``ps`` noch Prozessgruppen in dieser
+    Form; ein übrig gebliebenes Kind wird nicht gefunden und nicht beendet. Es kann also nach
+    einem Absturz des Servers weiter im Projekt schreiben, während der nächste Start zurücksetzt.
+    Nicht gelöst (WP-17, Nachtrag 1, Punkt 10)."""
     import signal
 
     if not pid or os.name == "nt":
@@ -1144,6 +1362,20 @@ def haenge_routen_an(app, forge: Forge) -> None:
     """Die Routen ``/api/forge/…`` in die App hängen (``ui/server.create_app``)."""
     from fastapi import Body, HTTPException, Query
     from fastapi.responses import JSONResponse
+
+    @app.middleware("http")
+    async def _forge_nur_lokal(request, call_next):
+        """Forge nimmt nur Anfragen an, deren ``Host``-Kopf dieser Rechner ist (Review-Befund S1:
+        die allgemeine Prüfung vergleicht ``Origin`` nur mit ``Host``). Die übrigen Routen des
+        Servers bleiben, wie sie sind."""
+        pfad = request.url.path
+        if pfad.rstrip("/") == "/forge" or pfad.startswith("/api/forge/"):
+            port = (request.scope.get("server") or (None, None))[1]
+            if not host_erlaubt(request.headers.get("host"), port):
+                return JSONResponse(
+                    {"detail": tr("Forge nimmt nur Anfragen an 127.0.0.1 oder localhost an.")}, status_code=403
+                )
+        return await call_next(request)
 
     def _tu(aktion: Callable[[], object]) -> JSONResponse:
         try:

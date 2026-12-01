@@ -19,6 +19,7 @@ let bilderBild = '';
 const abgewaehlt = new Set();  // Standbilder, die nicht mitgehen sollen
 const dazu = new Set();        // uebrige Standbilder, die getauscht mitgehen
 const gemeldet = new Set();    // Meldungen je Nachricht, die schon als Hinweis erschienen sind
+let letzteMeldung = null;      // Meldung von Forge selbst, die schon als Hinweis erschienen ist
 
 const ZUSTAND = {
   einlesen: [tr('liest sich ein'), 'laeuft'],
@@ -413,6 +414,10 @@ async function hole() {
     return hole();
   }
   stand = neu;
+  // Etwa: Sitzungsdateien von Claude Code liessen sich nicht loeschen. Ohne angeheftetes Projekt
+  // steht die Meldung im Formular (zeichneAnheften).
+  if (stand.meldung && stand.meldung !== letzteMeldung && stand.angeheftet) toast(stand.meldung, 'fehler');
+  letzteMeldung = stand.meldung;
   zeichneAnheften();
   zeichneGespraech();
   zeichneBilder();
