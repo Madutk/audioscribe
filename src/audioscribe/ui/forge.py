@@ -221,6 +221,7 @@ _GIT_PROGRAMME: tuple[re.Pattern[str], ...] = tuple(
         r"includeif\..+",
         r"alias\..+",
         r"gpg\.program",
+        r"gpg\.(ssh|x509|openpgp)\.program",
         r"credential\.(.+\.)?helper",
     )
 )
@@ -235,7 +236,8 @@ def ausfuehrende_eintraege(liste: str) -> list[str]:
             continue
         schluessel, _, wert = eintrag.partition("\n")
         schluessel = schluessel.strip()
-        if schluessel.lower() == "core.fsmonitor":
+        if schluessel.lower() in ("core.fsmonitor", "extensions.worktreeconfig"):
+            # worktreeConfig: Git läse dann eine zweite Datei (config.worktree), die hier nicht geprüft ist.
             gefunden = wert.strip().lower() not in ("", "false")
         else:
             gefunden = any(m.fullmatch(schluessel) for m in _GIT_PROGRAMME)
@@ -588,9 +590,18 @@ class Forge:
             if hindernis is not None:
                 return hindernis
             self.git(projekt, "reset", "--hard", vorher)
-            self.git(projekt, "clean", "-fd")
         except (GitFehler, ForgeFehler) as exc:
             return " ".join(str(exc).split())[:300] or type(exc).__name__
+        try:
+            self.git(projekt, "clean", "-fd")
+        except (GitFehler, ForgeFehler) as exc:
+            return _Teilweise(
+                tr(
+                    "Das Projekt ist nur zum Teil zurückgesetzt: Verfolgte Dateien sind auf dem Stand vor der "
+                    "Nachricht, neu entstandene Dateien wurden NICHT entfernt ({grund}).",
+                    grund=" ".join(str(exc).split())[:300],
+                )
+            )
         return None
 
     # --- Abfragen ---------------------------------------------------------------------------
@@ -796,6 +807,11 @@ class Forge:
                         assert geprueft is not None  # noqa: S101 - Typ-Verengung: ohne Grund gibt es ein Ergebnis
                         self._stand.zusammenfassung, self._stand.startbefehle = geprueft
                         self._stand.zustand = UNBESTAETIGT
+                        # Die Einlese-Sitzung wird nie fortgesetzt: Ihre Datei geht sofort.
+                        reste = loesche_claude_sitzungen(self._stand.projekt, self._stand.sitzungen_einlesen)
+                        self._stand.sitzungen_alt += [f.split(":", 1)[0] for f in reste]
+                        self._stand.sitzungen_einlesen = []
+                        self._meldung = _loesch_meldung(reste)
                         self._stand.pid = None
                         self._speichern()
                 self._stop = False
@@ -988,8 +1004,21 @@ class Forge:
                     verworfen = hindernis is None
                     grund = _mit_ruecksetzung(tr("Der Commit ist gescheitert ({grund}).", grund=exc), hindernis)
                 else:
+                    try:
+                        commit = self.git(projekt, "rev-parse", "HEAD").strip() or None
+                    except GitFehler as exc:
+                        commit, fehler_kennung = None, " ".join(str(exc).split())[:300]
+                    else:
+                        fehler_kennung = "?"
+                    if commit is None:
+                        # Kein „erledigt“ ohne Kennung: „Zurücknehmen“ hätte nichts, woran es sich hält.
+                        grund = tr(
+                            "Der Commit ist entstanden, aber seine Kennung ließ sich nicht ermitteln ({grund}). "
+                            "Das Projekt wurde NICHT zurückgesetzt – bitte „git log“ ansehen.",
+                            grund=fehler_kennung,
+                        )
+                        return
                     zustand = ERLEDIGT
-                    commit = self.git(projekt, "rev-parse", "HEAD").strip()
                     with contextlib.suppress(GitFehler):
                         dateien = [
                             z for z in self.git(projekt, "show", "--name-only", "--format=", commit).splitlines() if z
@@ -1041,9 +1070,15 @@ class Forge:
             if self._arbeit is not None:
                 raise ForgeFehler(_arbeit_text(self._arbeit))
             # Die Sitzungsdateien, die Claude Code zu diesem Gespräch abgelegt hat, gehen mit.
-            kennungen = [*stand.sitzungen_gespraech, *stand.sitzungen_alt, stand.sitzung or ""]
+            kennungen = [
+                *stand.sitzungen_einlesen,
+                *stand.sitzungen_gespraech,
+                *stand.sitzungen_alt,
+                stand.sitzung or "",
+            ]
             fehler = loesche_claude_sitzungen(stand.projekt, kennungen)
             stand.sitzungen_alt = [f.split(":", 1)[0] for f in fehler]  # „Lösen“ versucht es noch einmal
+            stand.sitzungen_einlesen = []
             stand.sitzungen_gespraech = []
             self._meldung = _loesch_meldung(fehler)
             stand.sitzung = None
@@ -1314,10 +1349,18 @@ def _loesch_meldung(fehler: Sequence[str]) -> str | None:
     )
 
 
+class _Teilweise(str):
+    """Ergebnis von ``_setze_zurueck``, wenn nur ein Teil gelang - ein fertiger Satz."""
+
+    __slots__ = ()
+
+
 def _mit_ruecksetzung(anlass: str, hindernis: str | None) -> str:
     """Grund im Verlauf: der Anlass und - wahrheitsgemäß - ob das Projekt zurückgesetzt ist."""
     if hindernis is None:
         return anlass + " " + tr("Das Projekt ist zurückgesetzt.")
+    if isinstance(hindernis, _Teilweise):
+        return anlass + " " + hindernis
     return anlass + " " + tr("Das Projekt wurde NICHT zurückgesetzt: {grund}.", grund=hindernis)
 
 

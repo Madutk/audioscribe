@@ -78,5 +78,8 @@
   "Die lokale Git-Konfiguration des Projekts trägt Programme ein, die Git von sich aus startet: {eintraege}. Mit solchen Einträgen arbeitet Forge nicht in dem Projekt.": "The project's local Git configuration registers programs that Git starts on its own: {eintraege}. Forge does not work in the project with such entries.",
   "Sitzungsdateien von Claude Code ließen sich nicht löschen ({liste}) – bitte unter ~/.claude/projects nachsehen.": "Session files of Claude Code could not be deleted ({liste}) – please check under ~/.claude/projects.",
   "Nicht prüfbar, ob Git {ziel} ignoriert – der Forge-Agent schreibt dann nicht.": "Cannot check whether Git ignores {ziel} – the Forge agent does not write then.",
-  "Git ignoriert {ziel} – dort schreibt der Forge-Agent nie (die Änderung wäre kein Commit und nicht zurücknehmbar).": "Git ignores {ziel} – the Forge agent never writes there (the change would not be a commit and could not be reverted)."
+  "Git ignoriert {ziel} – dort schreibt der Forge-Agent nie (die Änderung wäre kein Commit und nicht zurücknehmbar).": "Git ignores {ziel} – the Forge agent never writes there (the change would not be a commit and could not be reverted).",
+  "Ignorier-Regeln ändert der Forge-Agent nie – {ziel} bleibt, wie es ist.": "The Forge agent never changes ignore rules – {ziel} stays as it is.",
+  "Das Projekt ist nur zum Teil zurückgesetzt: Verfolgte Dateien sind auf dem Stand vor der Nachricht, neu entstandene Dateien wurden NICHT entfernt ({grund}).": "The project has only been reset in part: tracked files are at the state before the message, newly created files were NOT removed ({grund}).",
+  "Der Commit ist entstanden, aber seine Kennung ließ sich nicht ermitteln ({grund}). Das Projekt wurde NICHT zurückgesetzt – bitte „git log“ ansehen.": "The commit was created, but its id could not be determined ({grund}). The project was NOT reset – please look at “git log”."
 }

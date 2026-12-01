@@ -1810,6 +1810,7 @@ def _forge_mit_sitzungen(umg, monkeypatch):
     kind.write_text(_KIND_ECHO, encoding="utf-8")
     p = umg.projekt()
     claude = _ClaudeOrdner(umg.tmp, p, monkeypatch)
+    claude.einlesen = claude.lege(EINLESE_SITZUNG)  # die legt Claude Code beim Einlesen an
     forge = umg.forge(lambda art: [sys.executable, str(kind)])
     hefte_an(forge, p)
     return forge, p, claude
@@ -1824,12 +1825,16 @@ def test_n2_11_neues_gespraech_und_loesen_loeschen_nur_eigene_sitzungsdateien(um
     sende(forge, "erste")
     sende(forge, "zweite")
     stand = _gespeichert(umg)
-    assert stand["sitzungen_einlesen"] == [EINLESE_SITZUNG] and len(stand["sitzungen_gespraech"]) == 1
-    einlesen, erstes = claude.lege(EINLESE_SITZUNG), claude.lege(stand["sitzungen_gespraech"][0])
+    # Nachtrag 3, Punkt 16: Die Einlese-Sitzung wird nie fortgesetzt - ihre Datei ist gleich nach dem Einlesen weg.
+    einlesen = claude.einlesen
+    assert not einlesen.exists() and claude.unberuehrt()
+    assert stand["sitzungen_einlesen"] == [] and stand["sitzungen_alt"] == [] and len(stand["sitzungen_gespraech"]) == 1
+    erstes = claude.lege(stand["sitzungen_gespraech"][0])
 
-    # (b) „Neues Gespräch“: nur die Datei des Gesprächs geht
+    # (b) „Neues Gespräch“: Danach liegt keine Sitzungsdatei dieses Anheftens mehr da.
     forge.neues_gespraech()
-    assert not erstes.exists() and einlesen.is_file() and claude.unberuehrt()
+    assert not erstes.exists() and claude.unberuehrt()
+    assert sorted(x.name for x in claude.ordner.iterdir()) == [claude.fremd.name, "memory"]
     assert forge.status()["meldung"] is None and _gespeichert(umg)["sitzungen_gespraech"] == []
 
     sende(forge, "dritte")
@@ -1896,7 +1901,7 @@ def test_n2_12_schranke_verweigert_ignorierte_dateien(tmp_path):
         e = pruefe(tool, pfad)
         assert not e.erlaubt and "ignoriert" in e.grund, pfad
     assert pruefe("Write", "gruss.py").erlaubt and pruefe("Edit", str(p / "neu" / "datei.py")).erlaubt
-    assert pruefe("Write", ".gitignore").erlaubt
+    assert not pruefe("Write", ".gitignore").erlaubt  # seit Nachtrag 3, Punkt 14
     assert guard.check_forge_tool("Read", {"file_path": "out/lokal.env"}, p).erlaubt  # lesen bleibt erlaubt
     # Lässt sich nicht prüfen (kein Git-Repo), wird nicht geschrieben.
     ohne = tmp_path / "ohne"
@@ -1997,3 +2002,171 @@ def test_n2_13_eintraege_aus_der_liste():
         "credential.https://a.example.helper",
     ]
     assert fg.ausfuehrende_eintraege("") == [] and fg.ausfuehrende_eintraege("core.bare\nfalse\0filterx.y\nz\0") == []
+
+
+# =============================================================================================
+# Nachtrag 3 zu WP-17 (Punkte 14 bis 17)
+# =============================================================================================
+
+
+def test_n3_14a_schranke_verweigert_jede_gitignore(tmp_path):
+    p = lege_repo_an(tmp_path / "p")
+    (p / "unter").mkdir()
+    for tool, pfad in (
+        ("Write", ".gitignore"),
+        ("Edit", str(p / ".gitignore")),
+        ("Write", "unter/.gitignore"),
+        ("Write", ".GITIGNORE"),
+        ("Edit", "unter/.GitIgnore"),
+        ("Write", "neu/tief/.gitignore"),
+    ):
+        e = guard.check_forge_tool(tool, {"file_path": pfad}, p)
+        assert not e.erlaubt and "Ignorier-Regeln" in e.grund, pfad
+    assert guard.check_forge_tool("Read", {"file_path": ".gitignore"}, p).erlaubt  # lesen bleibt erlaubt
+    assert guard.check_forge_tool("Write", {"file_path": "gitignore.md"}, p).erlaubt
+    assert (p / ".gitignore").read_text(encoding="utf-8") == "out/\n"
+
+
+_KIND_HEBELT = """
+import json, sys
+from pathlib import Path
+from audioscribe.agent import forge
+a = forge.ForgeAuftrag.aus_dict(json.loads(sys.stdin.readline()))
+if a.nur_lesen:
+    print('[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": []}', flush=True)
+    sys.exit(0)
+spiel = forge._Attrappe(a, lambda zeile: print(zeile, flush=True))
+p = a.projekt
+spiel._schreibe(p / ".gitignore", "")              # erst die Regel streichen ...
+spiel._schreibe(p / "out" / "lokal.env", "WEG=1\\n")  # ... dann die bisher ignorierte Datei ändern
+spiel._schreibe(p / "out" / "neu.txt", "neu\\n")
+print("[Fehler] danach gescheitert", flush=True)
+sys.exit(1)
+"""
+
+
+def test_n3_14b_ignorier_regeln_lassen_sich_nicht_aushebeln(umg):
+    """Der im Review nachgestellte Ablauf: .gitignore leeren, ignorierte Dateien schreiben, scheitern."""
+    kind = umg.tmp / "kind.py"
+    kind.write_text(_KIND_HEBELT, encoding="utf-8")
+    p = umg.projekt()
+    (p / "out").mkdir()
+    (p / "out" / "lokal.env").write_text("GEHEIM=1\n", encoding="utf-8")
+    forge = umg.forge(lambda art: [sys.executable, str(kind)])
+    hefte_an(forge, p)
+    n = sende(forge, "heble aus")
+    verweigert = [z["text"] for z in n["zeilen"] if z["art"] == "verweigert"]
+    assert len(verweigert) == 3
+    assert verweigert[0].startswith("Write: .gitignore - ") and "Ignorier-Regeln" in verweigert[0]
+    assert verweigert[1].startswith("Write: out/lokal.env - ") and "ignoriert" in verweigert[1]
+    assert verweigert[2].startswith("Write: out/neu.txt - ") and "ignoriert" in verweigert[2]
+    assert n["zustand"] == fg.GESCHEITERT and n["grund"].endswith("Das Projekt ist zurückgesetzt.")
+    assert (p / "out" / "lokal.env").read_text(encoding="utf-8") == "GEHEIM=1\n"
+    assert not (p / "out" / "neu.txt").exists()
+    assert (p / ".gitignore").read_text(encoding="utf-8") == "out/\n" and git(p, "status", "--porcelain") == ""
+
+
+def test_n3_14c_attrappe_geht_durch_dieselbe_pruefung(umg):
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p)
+    n = sende(forge, "ATTRAPPE AENDERE .gitignore: !out/")
+    verweigert = [z["text"] for z in n["zeilen"] if z["art"] == "verweigert"]
+    assert (
+        len(verweigert) == 1 and verweigert[0].startswith("Write: .gitignore - ") and "Ignorier-Regeln" in verweigert[0]
+    )
+    assert n["zustand"] == fg.OHNE_AENDERUNG and (p / ".gitignore").read_text(encoding="utf-8") == "out/\n"
+
+
+@pytest.mark.parametrize(
+    ("schluessel", "wert"),
+    [
+        ("extensions.worktreeConfig", "true"),
+        ("gpg.ssh.program", "ssh-keygen"),
+        ("gpg.x509.program", "gpgsm"),
+        ("gpg.openpgp.program", "gpg"),
+    ],
+)
+def test_n3_15_worktree_konfiguration_und_signierprogramme(umg, schluessel, wert):
+    p = umg.projekt()
+    git(p, "config", "--local", schluessel, wert)
+    forge = umg.forge()
+    with pytest.raises(fg.ForgeFehler) as fehler:
+        forge.anheften(str(p))
+    assert schluessel.lower() in str(fehler.value).lower()
+    assert not (umg.config / "forge").exists() and forge.status()["arbeit"] is None
+
+
+def test_n3_15_worktree_konfiguration_aus_ist_harmlos():
+    assert fg.ausfuehrende_eintraege("extensions.worktreeconfig\nfalse\0gpg.format\nssh\0") == []
+    assert fg.ausfuehrende_eintraege("extensions.worktreeconfig\ntrue\0") == ["extensions.worktreeconfig"]
+
+
+def test_n3_16_misslungenes_loeschen_nach_dem_einlesen_steht_im_fenster(umg, monkeypatch):
+    pytest.importorskip("claude_agent_sdk")
+    kind = umg.tmp / "kind.py"
+    kind.write_text(_KIND_ECHO, encoding="utf-8")
+    p = umg.projekt()
+    claude = _ClaudeOrdner(umg.tmp, p, monkeypatch)
+    sperre = claude.ordner / f"{EINLESE_SITZUNG}.jsonl"
+    sperre.mkdir()
+    (sperre / "x").write_text("x", encoding="utf-8")
+    forge = umg.forge(lambda art: [sys.executable, str(kind)])
+    hefte_an(forge, p)
+    assert EINLESE_SITZUNG in forge.status()["meldung"] and "nicht löschen" in forge.status()["meldung"]
+    assert _gespeichert(umg)["sitzungen_alt"] == [EINLESE_SITZUNG]  # „Neues Gespräch“ und „Lösen“ versuchen es wieder
+    shutil.rmtree(sperre)
+    datei = claude.lege(EINLESE_SITZUNG)
+    forge.neues_gespraech()
+    assert not datei.exists() and forge.status()["meldung"] is None and claude.unberuehrt()
+
+
+def test_n3_17a_clean_scheitert_nach_gelungenem_reset(umg, monkeypatch):
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p)
+    echt = forge.git
+
+    def git_ohne_clean(projekt, *args, **kw):
+        if args[0] == "clean":
+            raise fg.GitFehler(["git", *args], "fatal: clean kaputt")
+        return echt(projekt, *args, **kw)
+
+    monkeypatch.setattr(forge, "git", git_ohne_clean)
+    vorher = (p / "gruss.py").read_bytes()
+    nid = forge.run("ATTRAPPE SCHEITERE neu/datei.txt")
+    assert forge.warte()
+    monkeypatch.setattr(forge, "git", echt)
+    n = nachricht(forge, nid)
+    assert n["zustand"] == fg.GESCHEITERT
+    assert (
+        "nur zum Teil zurückgesetzt" in n["grund"] and "NICHT entfernt" in n["grund"] and "clean kaputt" in n["grund"]
+    )
+    assert "Das Projekt ist zurückgesetzt." not in n["grund"]
+    assert (p / "neu" / "datei.txt").is_file() and (p / "gruss.py").read_bytes() == vorher  # genau so ist es
+
+
+def test_n3_17b_kein_erledigt_ohne_commit_kennung(umg, monkeypatch):
+    p = umg.projekt()
+    c0 = git(p, "rev-parse", "HEAD")
+    forge = umg.forge()
+    hefte_an(forge, p)
+    echt = forge.git
+    committet: list[bool] = []
+
+    def git_ohne_kennung(projekt, *args, **kw):
+        if args[0] == "commit":
+            committet.append(True)
+        elif args[0] == "rev-parse" and committet:
+            raise fg.GitFehler(["git", *args], "fatal: rev-parse kaputt")
+        return echt(projekt, *args, **kw)
+
+    monkeypatch.setattr(forge, "git", git_ohne_kennung)
+    nid = forge.run(EINS)
+    assert forge.warte()
+    monkeypatch.setattr(forge, "git", echt)
+    n = nachricht(forge, nid)
+    assert n["zustand"] == fg.GESCHEITERT and n["commit"] is None
+    assert "Kennung" in n["grund"] and "NICHT zurückgesetzt" in n["grund"] and "rev-parse kaputt" in n["grund"]
+    assert git(p, "rev-parse", "HEAD~1") == c0  # der Commit ist da - und der Grund sagt es
+    assert not [x for x in forge.status()["nachrichten"] if x["zustand"] == fg.ERLEDIGT]

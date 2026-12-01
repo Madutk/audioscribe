@@ -216,7 +216,7 @@ def check_forge_tool(
     """Schranke des Forge-Agenten (REQ-17, Kriterium 11) - fest im Code, kein Schalter lockert sie.
 
     Keine Shell und kein Werkzeug, das ins Netz geht. Schreiben nur im Projekt, nie unter
-    ``.git/`` und nie in eine Datei, die Git ignoriert. Lesen nur im Projekt, im Wiki-Ordner und genau die Dateien in ``bilder`` (die
+    ``.git/``, nie in eine Datei, die Git ignoriert, und nie in eine ``.gitignore``. Lesen nur im Projekt, im Wiki-Ordner und genau die Dateien in ``bilder`` (die
     Standbilder, die mit einer Nachricht dieses Gesprächs mitgegangen sind). Jedes Werkzeug, das
     nicht auf der Liste steht, wird verweigert. ``nur_lesen``: der Lauf „Einlesen“ - nur
     ``Read``, ``Glob``, ``Grep``.
@@ -243,6 +243,11 @@ def check_forge_tool(
             )
         if _unter_git(target, wurzel):
             return Entscheidung(False, tr("Unter .git/ schreibt der Forge-Agent nie ({ziel}).", ziel=target))
+        if target.name.casefold() == ".gitignore":
+            # Sonst höbe der Agent das Verbot unten selbst auf: Regel streichen, dann ist die Datei schreibbar.
+            return Entscheidung(
+                False, tr("Ignorier-Regeln ändert der Forge-Agent nie – {ziel} bleibt, wie es ist.", ziel=target)
+            )
         ignoriert = git_ignoriert(wurzel, target)
         if ignoriert is None:
             return Entscheidung(
