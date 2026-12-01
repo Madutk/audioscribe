@@ -74,7 +74,9 @@ def test_prompt_und_schema_ohne_forge_modus_zeichengleich(sprache, kombination):
         state.save_state({"ui_sprache": "de"})
     for name, text in ist.items():
         datei = STAND / f"{sprache}-{kombination}-{name}"
-        assert datei.read_bytes().decode("utf-8") == text, datei.name
+        # Unabhängig von den Zeilenenden des Checkouts (etwa CRLF unter Windows).
+        soll = datei.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        assert soll == text.replace("\r\n", "\n"), datei.name
 
 
 def test_schema_ohne_schalter_ist_dasselbe_objekt():

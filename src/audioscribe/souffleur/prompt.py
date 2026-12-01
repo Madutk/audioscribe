@@ -259,5 +259,6 @@ def baue_prompt(
         teile += ["", t["bestandsbild"], "", bestand or t["kein_bestandsbild"]]
         teile += ["", t["wuensche"], ""]
         offene = forge.get("wuensche") or []
-        teile += [f"[{w['id']}] {w['satz']}" for w in offene] or [t["keine_wuensche"]]
+        # Einzeilig: Ein Satz kann im Prompt keine neue Zeile beginnen.
+        teile += [f"[{w['id']}] {' '.join(str(w['satz']).split())}" for w in offene] or [t["keine_wuensche"]]
     return "\n".join(teile).rstrip() + "\n"

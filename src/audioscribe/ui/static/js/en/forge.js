@@ -120,7 +120,7 @@ export default {
   "Build – Vorschau": "Build – preview",
   "Das Projekt neu lesen lassen – ersetzt Zusammenfassung, Startbefehle und Bestandsbild": "Have the project read again – replaces summary, start commands and inventory",
   "Der Stand des Projekts ist derselbe wie beim letzten Einlesen – es lief kein Agent.": "The project is at the same state as when it was last read in – no agent ran.",
-  "Geht im Forge-Modus mit jedem Fenster an den Souffleur und mit einem Build an den Agenten. Zusammen höchstens 4.000 Zeichen.": "In forge mode this goes to the prompter with every window and to the agent with a build. At most 4,000 characters together.",
+  "Geht im Forge-Modus mit jedem Fenster an den Souffleur und mit einem Build an den Agenten. Die drei Texte zusammen höchstens 4.000 Zeichen; dazu kommen die Zeilen „Seit dem Einlesen geändert“.": "In forge mode this goes to the prompter with every window and to the agent with a build. The three texts together at most 4,000 characters; the lines “Changed since reading in” come on top.",
   "Neu einlesen": "Read in again",
   "Seit dem Einlesen geändert": "Changed since reading in",
   "Sonst bleibt das Bestandsbild für das nächste Anheften dieses Ordners aufgehoben": "Otherwise the inventory is kept for the next time this folder is pinned",

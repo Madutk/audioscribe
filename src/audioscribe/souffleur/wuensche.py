@@ -88,6 +88,22 @@ class Wunsch:
         }
 
 
+def einzeilig(text: object) -> str:
+    """Jede Folge von Leerraum - auch Zeilenumbruch, Tabulator, Zeilentrenner (U+2028/U+2029),
+    senkrechter Tabulator, Seitenvorschub - wird ein Leerzeichen. Nichts aus dem Gespräch oder von
+    der KI kann so in einer Nachricht oder einem Prompt eine neue Zeile beginnen."""
+    return re.sub(r"\s+", " ", str(text)).strip()
+
+
+def wortlaut(segment_text: str, zitat: str) -> str:
+    """Das Zitat in der Schreibweise des Transkripts: der Ausschnitt des Segmenttexts, auf den das
+    geprüfte Zitat passt (einzeilig). Lässt er sich nicht bestimmen, das ganze Segment."""
+    ganz = einzeilig(segment_text)
+    klein, gesucht = ganz.lower(), _norm(zitat)
+    ort = klein.find(gesucht) if len(klein) == len(ganz) else -1
+    return ganz[ort : ort + len(gesucht)] if ort >= 0 and gesucht else ganz
+
+
 def _zitat(seg: dict, text: str) -> Zitat:
     return Zitat(
         segment_id=int(seg["id"]),
@@ -121,12 +137,12 @@ def pruefe(roh: list, je_id: dict[int, dict]) -> tuple[list[dict], int]:
         if seg is None or not zitat or _norm(zitat) not in _norm(str(seg["text"])) or wirkung not in WIRKUNGEN:
             verworfen += 1
             continue
-        satz = str(eintrag.get("satz") or "").strip()[:TEXT_MAX]
+        satz = einzeilig(eintrag.get("satz") or "")[:TEXT_MAX]
         if not satz and wirkung != NIMMT_ZURUECK:
             verworfen += 1
             continue
         rueckfrage = eintrag.get("rueckfrage")
-        rueckfrage = str(rueckfrage).strip()[:TEXT_MAX] if isinstance(rueckfrage, str) else ""
+        rueckfrage = einzeilig(rueckfrage)[:TEXT_MAX] if isinstance(rueckfrage, str) else ""
         bezug = eintrag.get("bezug")
         gueltig.append(
             {
@@ -134,7 +150,8 @@ def pruefe(roh: list, je_id: dict[int, dict]) -> tuple[list[dict], int]:
                 "bezug": bezug.strip() if isinstance(bezug, str) else "",
                 "satz": satz,
                 "rueckfrage": rueckfrage or None,
-                "zitat": _zitat(seg, zitat),
+                # Gespeichert wird der Wortlaut des Transkripts, nicht die Fassung der KI.
+                "zitat": _zitat(seg, wortlaut(str(seg["text"]), zitat)),
             }
         )
     return gueltig, verworfen
@@ -232,13 +249,26 @@ class Speicher:
     def von_hand(self, segment: dict) -> Wunsch | None:
         """„an Forge“: aus einer Transkript-Zeile einen Wunsch anlegen - ohne KI. ``None``, wenn es
         zu dieser Zeile schon einen Wunsch gibt (in irgendeinem Zustand)."""
-        text = str(segment.get("text") or "").strip()
+        text = einzeilig(segment.get("text") or "")
         segment_id = int(segment["id"])
         with self._lock:
             if any(z.segment_id == segment_id for w in self._wuensche for z in w.zitate):
                 return None
             wunsch = self._neu(text[:TEXT_MAX], _zitat(segment, text), None, VON_HAND)
             return replace(wunsch, zitate=list(wunsch.zitate))
+
+    def nimm_in_bau(self, erwartet: list[dict], anzahl: int) -> list[Wunsch] | None:
+        """Die ``anzahl`` ältesten offenen Wünsche auf ``im_bau`` setzen - nur, wenn sie genau die
+        erwarteten sind (wie die Vorschau sie zeigte). In einem Schritt unter der Sperre: Was der
+        Souffleur danach meldet, trifft sie nicht mehr. ``None``, wenn sich etwas geändert hat."""
+        with self._lock:
+            paket = [w for w in self._wuensche if w.zustand == OFFEN][:anzahl]
+            if [w.als_dict() for w in paket] != erwartet:
+                return None
+            kopien = [replace(w, zitate=list(w.zitate)) for w in paket]
+            for w in paket:
+                w.zustand = IM_BAU
+            return kopien
 
     def setze_zustand(self, kennungen: list[str], von: str, nach: str) -> list[str]:
         """Die genannten Wünsche von ``von`` nach ``nach`` setzen; liefert die geänderten Kennungen."""

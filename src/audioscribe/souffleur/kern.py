@@ -452,9 +452,11 @@ class Souffleur:
             if not self._fenster:
                 self._sofort = False
                 return []
-            final = final or self._sofort
             if self._wiki_laedt and not final:
-                return []  # erst mit Wiki beurteilen - sonst liefe der Anfang ohne Belege
+                # Erst mit Wiki beurteilen - sonst liefe der Anfang ohne Belege. Auch „jetzt
+                # auswerten“ wartet darauf (REQ-03): Der Merker bleibt stehen und wirkt danach.
+                return []
+            final = final or self._sofort
             erstes, letztes = self._fenster[0], self._fenster[-1]
             sprechzeit = float(letztes["end"]) - float(erstes["start"])
             jetzt = self.uhr.jetzt() or float(letztes["end"])

@@ -69,21 +69,24 @@ def _gleicher_ordner(a: str | Path | None, b: str | Path | None) -> bool:
 def build_nachricht(wuensche: list[wm.Wunsch]) -> str:
     """Der Text, den der Agent als Build-Nachricht bekommt (deutsch; englisch bei englischer
     Oberfläche). Die erste Zeile wird der Betreff des Commits."""
-    zeilen = [tr("Build ({n}): {satz}", n=len(wuensche), satz=wuensche[0].satz), ""]
+    # Jedes eingesetzte Stück einzeilig: Jede Zeile beginnt mit der Nummer eines Wunsches, mit
+    # „Zitat“ oder mit „Ungeklärt“ - nichts aus dem Gespräch kann eine neue Zeile beginnen.
+    ein = wm.einzeilig
+    zeilen = [tr("Build ({n}): {satz}", n=len(wuensche), satz=ein(wuensche[0].satz)), ""]
     for i, w in enumerate(wuensche, start=1):
-        zeilen.append(f"{i}. {w.satz}")
+        zeilen.append(f"{i}. {ein(w.satz)}")
         zeilen.extend(
             "   "
             + tr(
                 "Zitat [{zeit}] {sprecher}: „{zitat}“",
                 zeit=format_timecode(z.t),
-                sprecher=z.sprecher or tr("Unbekannt"),
-                zitat=z.text,
+                sprecher=ein(z.sprecher or "") or tr("Unbekannt"),
+                zitat=ein(z.text),
             )
             for z in w.zitate
         )
         if w.rueckfrage:
-            zeilen.append("   " + tr("Ungeklärt: {frage}", frage=w.rueckfrage))
+            zeilen.append("   " + tr("Ungeklärt: {frage}", frage=ein(w.rueckfrage)))
     return "\n".join(zeilen)
 
 
@@ -373,15 +376,23 @@ class ForgeModus:
             raise Veraltet(tr("Das Paket hat sich geändert – bitte die neue Fassung ansehen."), self.status())
         if not wuensche:
             raise ForgeFehler(tr("Das Paket ist leer."))
+        # In einem Schritt mit der Prüfung der Fassung: die Wünsche des Pakets werden ``im_bau``,
+        # bevor Forge läuft. Was der Souffleur ab jetzt meldet, ändert sie nicht mehr.
+        im_bau = self.speicher.nimm_in_bau([w.als_dict() for w in wuensche], PAKET_MAX)
+        if im_bau is None:
+            raise Veraltet(tr("Das Paket hat sich geändert – bitte die neue Fassung ansehen."), self.status())
+        kennungen = [w.kennung for w in im_bau]
         try:
             nachricht_id = self.forge.run(
-                build_nachricht(wuensche), build_bilder=[b["name"] for b in paket["bilder"] if b["mit"]]
+                build_nachricht(im_bau), build_bilder=[b["name"] for b in paket["bilder"] if b["mit"]]
             )
-        except ForgeFehler as exc:
-            with self._lock:
-                self._grund = str(exc)
+        except BaseException as exc:
+            # Abgelehnt: wieder offen, in alter Reihenfolge; die Vorschau bleibt.
+            self.speicher.setze_zustand(kennungen, wm.IM_BAU, wm.OFFEN)
+            if isinstance(exc, ForgeFehler):
+                with self._lock:
+                    self._grund = str(exc)
             raise
-        kennungen = self.speicher.setze_zustand([w.kennung for w in wuensche], wm.OFFEN, wm.IM_BAU)
         with self._lock:
             self._build = {"nachricht": nachricht_id, "kennungen": kennungen}
             self._zustand = BAUT
