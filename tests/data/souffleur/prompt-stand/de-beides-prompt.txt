@@ -1,0 +1,33 @@
+## Fenster (zu beurteilende Segmente)
+
+[7] (00:01:01) Sprecher 1: Wer gibt die großen Rechnungen frei?
+[8] (00:01:07) Unbekannt: Das macht ab 10.000 Euro die Teamleitung.
+
+## Kontext davor (nur zum Verstehen, nicht bewerten)
+
+[6] (00:00:40) Ich: Kommen wir zu den Freigaben.
+
+## Wiki-Auszüge
+
+[F1] wiki/freigaben.md › Grenzen (Zeile 3)
+Rechnungen ab 5.000 Euro gibt die Bereichsleitung frei.
+
+[F2] wiki/index.md (Zeile 1)
+# Einkauf
+
+## Glossar (Fehlerkennung → richtig)
+
+- Fak Tura → Faktura
+
+## Leitfaden (Vorbereitung des Moderators – kein Wissen, nur Punkte zum Klären)
+
+- [L1] (offen) Wer gibt Rechnungen frei?
+- [L2] (angesprochen) Aufbewahrung der Belege
+
+## Bildschirm (Text von Standbildern per Texterkennung – gezeigt, nicht gesagt)
+
+[B1] (00:01:15, Screenshot)
+Freigabe: Bereichsleitung Einkauf
+
+[B2] (00:00:12)
+Tagesordnung

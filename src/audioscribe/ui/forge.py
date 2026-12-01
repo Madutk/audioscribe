@@ -7,7 +7,12 @@ Startbefehle selbst starten („Play“).
   Commit, Stand davor, Zeit. **Forge selbst schreibt** den Wortlaut von Nachrichten und
   Antworten, den Verlauf der Werkzeugaufrufe und die Ausgabe von Startbefehlen **nie auf die
   Platte** - bei Forge leben sie im Speicher des Servers. Das gilt nur für Forge: Claude Code
-  legt seine Sitzung selbst ab, außerhalb von Forge.
+  legt seine Sitzung selbst ab, außerhalb von Forge. **Ausnahme: Betreffzeilen im Aufgehobenen
+  (REQ-18, Kriterium 9)** - der Betreff eines Forge-Commits enthält den Anfang der Nachricht.
+* **Das Aufgehobene** (REQ-18, Kriterien 7 bis 9) liegt neben ``forge/`` in
+  ``<config_dir>/forge-bestand/<Kennung des Projektordners>/bestand.json``: Projektordner,
+  Zusammenfassung, Startbefehle, Bestandsbild, der Commit, für den es gilt, und die Zeilen „Seit
+  dem Einlesen geändert“. Es übersteht „Lösen“; ``forge/`` wird dabei ganz entfernt.
 * **Zurückgesetzt wird nur, was Forge gehört:** ``reset --hard`` und ``clean`` laufen nur, wenn
   ``HEAD`` auf dem Forge-Branch und genau auf dem Stand vor der Nachricht steht. Sonst fasst
   Forge das Projekt nicht an und sagt das im Grund.
@@ -28,6 +33,7 @@ geladen (Variante cloud-compliant).
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -36,6 +42,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
@@ -68,6 +75,13 @@ ARBEIT_ZURUECK = "zuruecknehmen"
 ARBEIT_AUFRAEUMEN = "aufraeumen"
 
 DATEI = "forge.json"
+# Das Aufgehobene je Projektordner (REQ-18): eigener Ordner neben ``forge/``, den „Lösen“ stehen lässt.
+BESTAND_ORDNER = "forge-bestand"
+BESTAND_DATEI = "bestand.json"
+BESTAND_FELDER: tuple[str, ...] = ("kann", "aufbau", "anforderungen")
+BESTANDSBILD_MAX = 4000  # Zeichen, die drei Texte zusammen (Kriterium 6)
+GEAENDERT_MAX = 20  # Zeilen „Seit dem Einlesen geändert“ (Kriterium 9)
+GEAENDERT_DATEIEN = 10  # Dateinamen je Zeile; darüber nur die Zahl
 MAX_BILDER = 5  # REQ-17, Kriterium 20
 PLAY_ZEILEN = 2000
 _MAX_VERLAUF = 2000  # Zeilen je Lauf im Speicher
@@ -167,10 +181,64 @@ def play_env(base: Mapping[str, str] | None = None, *, prefix: str | None = None
     return env
 
 
-def pruefe_einlesen(daten: object) -> tuple[str, list[dict]] | None:
-    """Ergebnis des Einlesens prüfen: (Zusammenfassung, Startbefehle) - ``None``, wenn es nicht
-    die verlangte Form hat."""
+def pruefe_bestandsbild(roh: object) -> tuple[dict, bool] | None:
+    """Bestandsbild prüfen: ein Objekt mit den drei Texten ``kann``, ``aufbau``, ``anforderungen``.
+    Liefert (Bestandsbild, gekürzt?) - zusammen höchstens 4.000 Zeichen, ein längeres wird am Ende
+    gekürzt. ``None``, wenn es nicht die verlangte Form hat."""
+    if not isinstance(roh, dict):
+        return None
+    bild: dict = {}
+    rest, gekuerzt = BESTANDSBILD_MAX, False
+    for feld in BESTAND_FELDER:
+        text = roh.get(feld)
+        if not isinstance(text, str):
+            return None
+        text = text.strip()
+        if len(text) > rest:
+            text, gekuerzt = text[:rest], True
+        bild[feld] = text
+        rest -= len(text)
+    return bild, gekuerzt
+
+
+def projekt_kennung(projekt: str | Path) -> str:
+    """Kennung eines Projektordners für das Aufgehobene: aus dem Pfad, ohne ihn im Namen zu zeigen."""
+    return hashlib.sha256(str(projekt).encode("utf-8")).hexdigest()[:16]
+
+
+def geaendert_zeile(z: dict) -> str:
+    """Eine Zeile „Seit dem Einlesen geändert“ als Text: Zeitpunkt, Betreff, Dateien."""
+    namen = ", ".join(str(d) for d in z.get("dateien") or [])
+    anzahl = int(z.get("anzahl") or 0)
+    if anzahl > GEAENDERT_DATEIEN:
+        namen += " " + tr("… (insgesamt {n} Dateien)", n=anzahl)
+    vermerk = tr("zurückgenommen") + ": " if z.get("zurueckgenommen") else ""
+    return f"- {z.get('zeit') or ''} – {vermerk}{z.get('betreff') or ''} – {namen}"
+
+
+def bestandsbild_text(bild: Mapping[str, object] | None, geaendert: Sequence[dict] = ()) -> str:
+    """Das Bestandsbild als Text - so geht es an den Souffleur (je Fenster) und mit einem Build an
+    den Agenten. Leer, solange es keines gibt."""
+    if not bild or not any(str(bild.get(f) or "").strip() for f in BESTAND_FELDER):
+        return ""
+    zeilen = [
+        tr("Was das Werkzeug kann: {text}", text=bild.get("kann") or ""),
+        tr("Aufbau: {text}", text=bild.get("aufbau") or ""),
+        tr("Anforderungen im Projekt: {text}", text=bild.get("anforderungen") or ""),
+    ]
+    if geaendert:
+        zeilen += ["", tr("Seit dem Einlesen geändert:"), *(geaendert_zeile(z) for z in geaendert)]
+    return "\n".join(zeilen)
+
+
+def pruefe_einlesen(daten: object) -> tuple[str, list[dict], dict, bool] | None:
+    """Ergebnis des Einlesens prüfen: (Zusammenfassung, Startbefehle, Bestandsbild, gekürzt?) -
+    ``None``, wenn es nicht die verlangte Form hat. Ohne Bestandsbild aus drei Texten gilt das
+    Einlesen als gescheitert (REQ-18, Kriterium 6)."""
     if not isinstance(daten, dict):
+        return None
+    bestand = pruefe_bestandsbild(daten.get("bestandsbild"))
+    if bestand is None:
         return None
     zusammenfassung = daten.get("zusammenfassung")
     befehle = daten.get("startbefehle")
@@ -186,7 +254,7 @@ def pruefe_einlesen(daten: object) -> tuple[str, list[dict]] | None:
         if not isinstance(fundstelle, str):
             return None
         sauber.append({"befehl": befehl.strip(), "fundstelle": fundstelle.strip(), "adresse": ""})
-    return zusammenfassung.strip(), sauber
+    return zusammenfassung.strip(), sauber, bestand[0], bestand[1]
 
 
 def pruefe_startbefehle(befehle: object) -> list[dict]:
@@ -310,6 +378,11 @@ class Stand:
     # Die Änderungen der vorigen Antwort wurden verworfen; die nächste Nachricht derselben
     # Claude-Sitzung sagt es dem Agenten.
     verworfen: bool = False
+    # REQ-18: was das Einlesen über das Projekt festhält (kann, aufbau, anforderungen). Eine ältere
+    # Datei ohne diese Felder bleibt lesbar; die Zeilen „Seit dem Einlesen geändert“ stehen nur
+    # im Aufgehobenen (sie tragen Betreffzeilen).
+    bestandsbild: dict = field(default_factory=dict)
+    bestandsbild_gekuerzt: bool = False
 
     @classmethod
     def aus_dict(cls, daten: object) -> Stand | None:
@@ -328,6 +401,9 @@ class Stand:
             if isinstance(n, dict) and isinstance(n.get("id"), str) and n.get("zustand") in NACHRICHT
         ]
         stand.startbefehle = [b for b in stand.startbefehle if isinstance(b, dict) and b.get("befehl")]
+        geprueft = pruefe_bestandsbild(stand.bestandsbild)
+        stand.bestandsbild = geprueft[0] if geprueft is not None else {}
+        stand.bestandsbild_gekuerzt = bool(stand.bestandsbild_gekuerzt) and geprueft is not None
         return stand
 
 
@@ -342,16 +418,27 @@ class Forge:
         argv_builder: Callable[[str], list[str]] = build_forge_argv,
         live_sitzung: Callable[[], Path | None] | None = None,
         starten: bool = True,
+        on_bestand: Callable[[str], None] | None = None,
     ) -> None:
         """``live_sitzung`` nennt den Ordner der **laufenden** Live-Sitzung, sonst ``None``.
-        ``starten=False``: nur den Stand laden, nichts aufräumen (Variante cloud-compliant)."""
+        ``starten=False``: nur den Stand laden, nichts aufräumen (Variante cloud-compliant).
+        ``on_bestand`` bekommt das Bestandsbild als Text, sooft es sich ändert (leer ohne
+        angeheftetes Projekt) - aufgerufen unter der Sperre von Forge, darf Forge also nicht rufen."""
         self.basis = Path(basis)
+        self.bestand_basis = self.basis.parent / BESTAND_ORDNER
+        self._on_bestand = on_bestand or (lambda text: None)  # noqa: ARG005 - Leer-Rueckruf, Argument absichtlich ungenutzt
+        # Zum Bestandsbild, nur im Speicher und im Aufgehobenen (nie in forge.json):
+        self._geaendert: list[dict] = []  # Zeilen „Seit dem Einlesen geändert“
+        self._bestand_commit: str | None = None  # der Commit, für den das Bestandsbild gilt
+        self._aus_aufgehobenem = False  # dieses Anheften kam ohne Agentenlauf zustande
+        self._loesen_verlangt = False  # „Lösen“ während des Einlesens
         self._zaehler = zaehler
         self._argv = argv_builder
         self._live_sitzung = live_sitzung or (lambda: None)
         self._lock = threading.Lock()
         self._stand: Stand | None = None
         self._arbeit: str | None = None
+        self._arbeit_seit: float | None = None  # Wanduhr: seit wann die laufende Arbeit läuft
         self._proc: subprocess.Popen[str] | None = None  # laufender Agent
         self._stop = False  # „Stop“ wurde verlangt
         self._ende = False  # der Server fährt herunter
@@ -398,6 +485,10 @@ class Forge:
 
     def _vergiss_speicher(self) -> None:
         self._stand = None
+        self._geaendert = []
+        self._bestand_commit = None
+        self._aus_aufgehobenem = False
+        self._melde_bestand()
         self._info.clear()
         self._einlesen = {"zeilen": [], "verbrauch": None}
         self._bild_basis.clear()
@@ -414,6 +505,10 @@ class Forge:
         if stand is None:
             return
         self._stand = stand
+        aufgehoben = self._lies_bestand(stand.projekt)
+        if aufgehoben is not None:
+            self._geaendert, self._bestand_commit = aufgehoben["geaendert"], aufgehoben["commit"]
+        self._melde_bestand()
         if not starten:
             return
         if stand.zustand == EINLESEN:
@@ -431,8 +526,132 @@ class Forge:
             self._arbeit = ARBEIT_AUFRAEUMEN
             self._starte(self._raeume_auf, "audioscribe-forge-aufraeumen")
         elif stand.pid is not None:
+            _beende_pid(stand.pid)  # etwa ein „Neu einlesen“, bei dem der Server endete
             stand.pid = None
             self._speichern()
+
+    # --- Bestandsbild und Aufgehobenes (REQ-18) -----------------------------------------------
+
+    def _bestand_ordner(self, projekt: str | Path) -> Path:
+        return self.bestand_basis / projekt_kennung(projekt)
+
+    def _lies_bestand(self, projekt: str | Path) -> dict | None:
+        """Das Aufgehobene zu einem Projektordner - ``None``, wenn es keines gibt oder es nicht
+        lesbar ist. Geprüft wie ein frisches Einlesen."""
+        try:
+            daten = json.loads((self._bestand_ordner(projekt) / BESTAND_DATEI).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        geprueft = pruefe_einlesen(daten)
+        if geprueft is None or daten.get("projekt") != str(projekt):
+            return None
+        zusammenfassung, _befehle, bild, gekuerzt = geprueft
+        try:
+            befehle = pruefe_startbefehle(daten.get("startbefehle"))  # behält die eingetragenen Adressen
+        except ForgeFehler:
+            return None
+        commit = daten.get("commit")
+        zeilen = daten.get("geaendert")
+        return {
+            "zusammenfassung": zusammenfassung,
+            "startbefehle": befehle,
+            "bestandsbild": bild,
+            "gekuerzt": gekuerzt or daten.get("gekuerzt") is True,
+            "commit": commit if isinstance(commit, str) and commit else None,
+            "geaendert": [z for z in zeilen if isinstance(z, dict)][-GEAENDERT_MAX:]
+            if isinstance(zeilen, list)
+            else [],
+        }
+
+    def _schreibe_bestand(self) -> None:
+        """Das Aufgehobene zum angehefteten Projekt schreiben (atomar). Aufrufer hält den Lock.
+        Scheitert das Schreiben, bleibt Forge arbeitsfähig - das nächste Anheften liest dann neu ein."""
+        stand = self._stand
+        if stand is None or stand.zustand == EINLESEN or not stand.bestandsbild:
+            return
+        daten = {
+            "projekt": stand.projekt,
+            "zusammenfassung": stand.zusammenfassung,
+            "startbefehle": [dict(b) for b in stand.startbefehle],
+            "bestandsbild": dict(stand.bestandsbild),
+            "gekuerzt": stand.bestandsbild_gekuerzt,
+            "commit": self._bestand_commit,
+            "geaendert": list(self._geaendert),
+        }
+        with contextlib.suppress(OSError):
+            ordner = self._bestand_ordner(stand.projekt)
+            ordner.mkdir(parents=True, exist_ok=True)
+            _atomar(ordner / BESTAND_DATEI, json.dumps(daten, ensure_ascii=False, indent=2) + "\n")
+
+    def _bestand_text(self) -> str:
+        """Aufrufer hält den Lock."""
+        stand = self._stand
+        if stand is None or stand.zustand == EINLESEN:
+            return ""
+        return bestandsbild_text(stand.bestandsbild, self._geaendert)
+
+    def _melde_bestand(self) -> None:
+        """Aufrufer hält den Lock (oder ist der Konstruktor)."""
+        with contextlib.suppress(Exception):
+            self._on_bestand(self._bestand_text())
+
+    def _vermerke_commit(self, betreff_: str, dateien: Sequence[str], kopf: str, *, zurueck: bool = False) -> None:
+        """Nach einem Forge-Commit, ohne KI-Aufruf: eine Zeile „Seit dem Einlesen geändert“, der
+        aufgehobene Commit rückt auf den neuen ``HEAD``. Aufrufer hält den Lock."""
+        self._geaendert.append(
+            {
+                "zeit": _jetzt(),
+                "betreff": betreff_,
+                "dateien": list(dateien)[:GEAENDERT_DATEIEN],
+                "anzahl": len(dateien),
+                "zurueckgenommen": zurueck,
+            }
+        )
+        self._geaendert = self._geaendert[-GEAENDERT_MAX:]
+        self._bestand_commit = kopf
+        self._schreibe_bestand()
+        self._melde_bestand()
+
+    def bestandsbild(self) -> str:
+        """Das Bestandsbild des angehefteten Projekts als Text (leer ohne)."""
+        with self._lock:
+            return self._bestand_text()
+
+    def projekt(self) -> str | None:
+        """Der angeheftete Projektordner, sonst ``None``."""
+        with self._lock:
+            return self._stand.projekt if self._stand is not None else None
+
+    def arbeitet(self) -> bool:
+        with self._lock:
+            return self._arbeit is not None
+
+    def kurzstand(self) -> dict:
+        """Das Wenige, das die Zeile im Souffleur von Forge braucht - ohne Standbilder und Verlauf."""
+        with self._lock:
+            return {
+                "angeheftet": self._stand is not None,
+                "zustand": self._stand.zustand if self._stand is not None else None,
+                "arbeit": self._arbeit,
+                "arbeit_seit": self._arbeit_seit if self._arbeit is not None else None,
+                "bestandsbild": bool(self._stand is not None and self._bestand_text()),
+                "meldung": self._meldung,
+            }
+
+    def nachricht(self, nachricht_id: str) -> dict | None:
+        """Eine Nachricht, wie der Status sie zeigt - ``None``, wenn es sie nicht (mehr) gibt."""
+        with self._lock:
+            stand = self._stand
+            eintrag = next((n for n in stand.nachrichten if n["id"] == nachricht_id), None) if stand else None
+            return self._nachricht_status(eintrag) if eintrag is not None else None
+
+    def marken(self) -> list[dict]:
+        """Standbilder der laufenden Live-Sitzung (``name``, ``t``), älteste zuerst."""
+        return [{"name": b["name"], "t": b["t"]} for b in self._marken()[1]]
+
+    def pruefe_ordner(self, roh: str) -> Path:
+        """Wie beim Anheften prüfen, ohne anzuheften: ``ForgeFehler`` mit Grund, nichts wird geschrieben."""
+        return self._pruefe_ordner(roh)
 
     def _raeume_auf(self) -> None:
         with self._lock:
@@ -468,6 +687,7 @@ class Forge:
         if self._arbeit is not None:
             raise ForgeFehler(_arbeit_text(self._arbeit))
         self._arbeit = arbeit
+        self._arbeit_seit = time.time()
         # Ab hier zählt ein „Stop“ - auch wenn das Kind noch nicht gestartet ist.
         self._stop = False
 
@@ -477,8 +697,6 @@ class Forge:
 
     def warte(self, timeout: float = 20.0) -> bool:
         """Für Tests: bis Forge nichts mehr tut (Agent, Git)."""
-        import time
-
         ende = time.monotonic() + timeout
         while time.monotonic() < ende:
             with self._lock:
@@ -691,6 +909,13 @@ class Forge:
                     startbefehle=[dict(b) for b in stand.startbefehle],
                     branch=stand.branch,
                     nachrichten=[self._nachricht_status(n) for n in stand.nachrichten],
+                    bestandsbild={
+                        **{f: str(stand.bestandsbild.get(f) or "") for f in BESTAND_FELDER},
+                        "gekuerzt": stand.bestandsbild_gekuerzt,
+                        "geaendert": [{**z, "text": geaendert_zeile(z)} for z in self._geaendert],
+                        "commit": self._bestand_commit,
+                        "aus_aufgehobenem": self._aus_aufgehobenem,
+                    },
                 )
         return antwort
 
@@ -739,15 +964,52 @@ class Forge:
                     raise ForgeFehler(tr("Der Wiki-Ordner ist kein Ordner: {pfad}", pfad=wiki))
                 wiki = wiki.resolve()
             stand = Stand(projekt=str(projekt), wiki=str(wiki) if wiki is not None else None)
+            # Kriterium 8: Gibt es Aufgehobenes für genau diesen Commit, läuft kein Agent.
+            aufgehoben = self._lies_bestand(str(projekt))
+            if aufgehoben is not None and aufgehoben["commit"]:
+                try:
+                    kopf = self.git(projekt, "rev-parse", "HEAD").strip()
+                except GitFehler:
+                    kopf = ""
+                if kopf != aufgehoben["commit"]:
+                    aufgehoben = None
+            else:
+                aufgehoben = None
             with self._lock:
                 self._stand = stand
                 self._meldung = None
                 self._einlesen = {"zeilen": [], "verbrauch": None}
+                self._loesen_verlangt = False
+                if aufgehoben is not None:
+                    stand.zusammenfassung = aufgehoben["zusammenfassung"]
+                    stand.startbefehle = aufgehoben["startbefehle"]
+                    stand.bestandsbild = aufgehoben["bestandsbild"]
+                    stand.bestandsbild_gekuerzt = aufgehoben["gekuerzt"]
+                    stand.zustand = UNBESTAETIGT  # die Startbefehle bestätigt der Moderator nach jedem Anheften neu
+                    self._geaendert = aufgehoben["geaendert"]
+                    self._bestand_commit = aufgehoben["commit"]
+                    self._aus_aufgehobenem = True
+                    self._arbeit = None
                 self._speichern()
+                self._melde_bestand()
         except BaseException:
             self._frei()
             raise
-        self._starte(self._lauf_einlesen, "audioscribe-forge-einlesen")
+        if aufgehoben is None:
+            self._starte(self._lauf_einlesen, "audioscribe-forge-einlesen")
+
+    def neu_einlesen(self) -> None:
+        """Ein angeheftetes Projekt neu einlesen (Kriterium 8) - ersetzt Zusammenfassung,
+        Startbefehle, Bestandsbild und das Aufgehobene. Solange Forge arbeitet, abgelehnt. Scheitert
+        das Einlesen, bleibt der bisherige Stand samt Gespräch."""
+        with self._lock:
+            stand = self._stand
+            if stand is None or stand.zustand == EINLESEN:
+                raise ForgeFehler(tr("Es ist kein eingelesenes Projekt angeheftet."))
+            self._belege(ARBEIT_EINLESEN)
+            self._einlesen = {"zeilen": [], "verbrauch": None}
+            self._loesen_verlangt = False
+        self._starte(self._lauf_einlesen, "audioscribe-forge-einlesen", True)
 
     def _pruefe_ordner(self, roh: str) -> Path:
         pfad = Path((roh or "").strip()).expanduser()
@@ -771,7 +1033,9 @@ class Forge:
         self._pruefe_sauber(pfad)
         return pfad
 
-    def _lauf_einlesen(self) -> None:
+    def _lauf_einlesen(self, neu: bool = False) -> None:
+        """``neu``: „Neu einlesen“ eines schon eingelesenen Projekts - ein Scheitern lässt dann den
+        bisherigen Stand stehen, statt das Anheften zu entfernen."""
         with self._lock:
             stand = self._stand
         if stand is None:
@@ -779,10 +1043,14 @@ class Forge:
             return
         ergebnis: dict = {}
         grund: str | None = None
+        kopf: str | None = None
         try:
             auftrag = {"art": ART_EINLESEN, "projekt": stand.projekt, "wiki": stand.wiki}
             code, fehler = self._kind(auftrag, self._einlesen, EINLESEN_GRENZE_S, ergebnis)
             geprueft = pruefe_einlesen(ergebnis.get("einlesen"))
+            if code == 0 and geprueft is not None:
+                with contextlib.suppress(GitFehler, ForgeFehler):
+                    kopf = self.git(Path(stand.projekt), "rev-parse", "HEAD").strip() or None
             with self._lock:
                 gestoppt, ende = self._stop, self._ende
             if ende and not gestoppt:
@@ -799,14 +1067,27 @@ class Forge:
         finally:
             with self._lock:
                 if not (self._ende and not self._stop):
-                    if grund is not None or self._stand is None:
+                    if grund is not None and neu and self._stand is not None and not self._loesen_verlangt:
+                        # „Neu einlesen“ gescheitert oder abgebrochen: Der bisherige Stand bleibt.
+                        self._meldung = grund
+                        self._stand.pid = None
+                        self._speichern()
+                    elif grund is not None or self._stand is None:
                         # Nichts bleibt angeheftet.
                         rest = self._vergiss()
                         self._meldung = " ".join(t for t in (grund, rest) if t) or None
                     else:
                         assert geprueft is not None  # noqa: S101 - Typ-Verengung: ohne Grund gibt es ein Ergebnis
-                        self._stand.zusammenfassung, self._stand.startbefehle = geprueft
+                        (
+                            self._stand.zusammenfassung,
+                            self._stand.startbefehle,
+                            self._stand.bestandsbild,
+                            self._stand.bestandsbild_gekuerzt,
+                        ) = geprueft
                         self._stand.zustand = UNBESTAETIGT
+                        self._geaendert = []
+                        self._bestand_commit = kopf
+                        self._aus_aufgehobenem = False
                         # Die Einlese-Sitzung wird nie fortgesetzt: Ihre Datei geht sofort.
                         reste = loesche_claude_sitzungen(self._stand.projekt, self._stand.sitzungen_einlesen)
                         self._stand.sitzungen_alt += [f.split(":", 1)[0] for f in reste]
@@ -814,12 +1095,21 @@ class Forge:
                         self._meldung = _loesch_meldung(reste)
                         self._stand.pid = None
                         self._speichern()
+                        self._schreibe_bestand()
+                        self._melde_bestand()
                 self._stop = False
+                self._loesen_verlangt = False
                 self._arbeit = None
 
-    def aendern(self, zusammenfassung: str | None, startbefehle: object) -> None:
-        """Zusammenfassung berichtigen, Startbefehle ändern - danach wieder ``unbestaetigt``."""
+    def aendern(self, zusammenfassung: str | None, startbefehle: object, bestandsbild: object = None) -> None:
+        """Zusammenfassung und Bestandsbild berichtigen, Startbefehle ändern - danach wieder
+        ``unbestaetigt``. Das Aufgehobene folgt."""
         sauber = pruefe_startbefehle(startbefehle)
+        bild = None
+        if bestandsbild is not None:
+            bild = pruefe_bestandsbild(bestandsbild)
+            if bild is None:
+                raise ForgeFehler(tr("Das Bestandsbild braucht die drei Texte „kann“, „aufbau“ und „anforderungen“."))
         with self._lock:
             stand = self._stand
             if stand is None or stand.zustand == EINLESEN:
@@ -829,8 +1119,12 @@ class Forge:
             if zusammenfassung is not None:
                 stand.zusammenfassung = zusammenfassung.strip()
             stand.startbefehle = sauber
+            if bild is not None:
+                stand.bestandsbild, stand.bestandsbild_gekuerzt = bild
             stand.zustand = UNBESTAETIGT
             self._speichern()
+            self._schreibe_bestand()
+            self._melde_bestand()
 
     def bestaetigen(self) -> None:
         with self._lock:
@@ -844,13 +1138,16 @@ class Forge:
             # Beginn des Gesprächs: Was jetzt schon an Standbildern da ist, ist nicht „neu“.
             self._setze_bild_basis()
 
-    def loesen(self) -> None:
-        """Anheften samt Gespräch entfernen; Projekt und Sitzungsordner bleiben unberührt."""
+    def loesen(self, aufgehobenes: bool = False) -> None:
+        """Anheften samt Gespräch entfernen; Projekt und Sitzungsordner bleiben unberührt. Das
+        Aufgehobene zum Projekt (Bestandsbild) bleibt stehen - außer mit ``aufgehobenes=True``."""
         with self._lock:
             if self._stand is None:
                 raise ForgeFehler(tr("Es ist kein Projekt angeheftet."))
+            ordner = self._bestand_ordner(self._stand.projekt) if aufgehobenes else None
             if self._arbeit == ARBEIT_EINLESEN:
                 einlesen = True
+                self._loesen_verlangt = True
             elif self._arbeit is not None:
                 raise ForgeFehler(_arbeit_text(self._arbeit))
             else:
@@ -862,6 +1159,8 @@ class Forge:
                 self._play = {"befehl": "", "adresse": "", "exit_code": None, "gestartet": None}
                 self._play_log.clear()
                 self._play_dropped = 0
+        if ordner is not None:
+            shutil.rmtree(ordner, ignore_errors=True)
         if einlesen:
             self.stop()  # Zustandsdiagramm: einlesen -> Ende („gelöst“)
         elif play is not None:
@@ -869,9 +1168,14 @@ class Forge:
 
     # --- Gespräch ---------------------------------------------------------------------------
 
-    def run(self, text: str, bilder: Sequence[str] | None = None) -> str:
+    def run(self, text: str, bilder: Sequence[str] | None = None, *, build_bilder: Sequence[str] | None = None) -> str:
         """Eine Nachricht senden. Lehnt mit Grund ab; sonst läuft der Agent, und die Kennung der
-        Nachricht kommt zurück."""
+        Nachricht kommt zurück.
+
+        ``build_bilder`` (nicht ``None``) macht daraus eine **Build-Nachricht** aus dem Souffleur
+        (REQ-18): Mit gehen genau die genannten Standbilder der laufenden Sitzung - das ersetzt für
+        diese Nachricht „neu seit der letzten Nachricht“ -, und der Agent bekommt das Bestandsbild."""
+        build = build_bilder is not None
         text = (text or "").strip()
         if not text:
             raise ForgeFehler(tr("Bitte eine Nachricht eingeben."))
@@ -885,7 +1189,12 @@ class Forge:
             # Die Konfiguration kann sich seit dem Anheften geändert haben.
             self._pruefe_git_konfiguration(projekt)
             self._pruefe_sauber(projekt)
-            sitzung, alle, gewaehlt = self._waehle_bilder(bilder)
+            if build:
+                sitzung, alle = self._marken()
+                namen = set(build_bilder or ())
+                gewaehlt = [b for b in alle if b["name"] in namen][-MAX_BILDER:]
+            else:
+                sitzung, alle, gewaehlt = self._waehle_bilder(bilder)
             try:
                 if stand.branch:
                     self._pruefe_branch(projekt, stand.branch)
@@ -912,6 +1221,7 @@ class Forge:
                     "text": text,
                     "bilder": [b["name"] for b in gewaehlt],
                     "im_gespraech": True,
+                    "build": build,
                 }
                 self._bilder_gespraech.extend(p for p in pfade if p not in self._bilder_gespraech)
                 if sitzung is not None:
@@ -931,6 +1241,7 @@ class Forge:
                     "zusammenfassung": stand.zusammenfassung,
                     # Nur in derselben Claude-Sitzung: Der Agent glaubt sonst, seine Änderungen stünden noch.
                     "verworfen": bool(stand.verworfen and stand.sitzung),
+                    **({"build": True, "bestandsbild": self._bestand_text()} if build else {}),
                 }
                 stand.verworfen = False
                 self._speichern()
@@ -1042,6 +1353,8 @@ class Forge:
                     eintrag["commit"] = commit
                     info["grund"] = grund
                     info["dateien"] = dateien
+                    if zustand == ERLEDIGT and commit and self._stand is not None:
+                        self._vermerke_commit(betreff(auftrag["nachricht"]), dateien, commit)
                     if meldung is not None:
                         info["meldung"] = meldung
                     if self._stand is not None:
@@ -1114,10 +1427,14 @@ class Forge:
 
     def _lauf_zurueck(self, projekt: Path, eintrag: dict) -> None:
         meldung, zurueck = None, None
+        betreff_, dateien = "", []
         try:
             # 'git revert' kennt kein --no-verify; die Hooks sind über core.hooksPath abgeschaltet.
             self.git(projekt, "revert", "--no-edit", eintrag["commit"])
             zurueck = self.git(projekt, "rev-parse", "HEAD").strip()
+            with contextlib.suppress(GitFehler, ForgeFehler):
+                betreff_ = self.git(projekt, "log", "-1", "--format=%s", zurueck).strip()
+                dateien = [z for z in self.git(projekt, "show", "--name-only", "--format=", zurueck).splitlines() if z]
         except (GitFehler, ForgeFehler) as exc:
             with contextlib.suppress(GitFehler, ForgeFehler):
                 self.git(projekt, "revert", "--abort", check=False)
@@ -1134,6 +1451,7 @@ class Forge:
                     eintrag["zurueck"] = zurueck
                     if self._stand is not None:
                         self._speichern()
+                        self._vermerke_commit(betreff_, dateien, zurueck, zurueck=True)
                 self._arbeit = None
 
     # --- Kindprozess des Agenten ------------------------------------------------------------
@@ -1328,6 +1646,7 @@ def _leere_info() -> dict:
         "meldung": None,
         "verbrauch": None,
         "im_gespraech": False,
+        "build": False,  # Build-Nachricht aus dem Souffleur (REQ-18)
     }
 
 
@@ -1401,8 +1720,10 @@ def _beende_pid(pid: int | None) -> None:
 # --- Routen -----------------------------------------------------------------------------------
 
 
-def haenge_routen_an(app, forge: Forge) -> None:
-    """Die Routen ``/api/forge/…`` in die App hängen (``ui/server.create_app``)."""
+def haenge_routen_an(app, forge: Forge, modus=None) -> None:
+    """Die Routen ``/api/forge/…`` in die App hängen (``ui/server.create_app``). ``modus`` ist der
+    Forge-Modus (``ui/forge_modus.ForgeModus``, REQ-18): In einer Sitzung im Forge-Modus lehnt er
+    Anheften und „Lösen“ ab, und „Lösen“ beendet ihn samt den Wünschen."""
     from fastapi import Body, HTTPException, Query
     from fastapi.responses import JSONResponse
 
@@ -1442,19 +1763,43 @@ def haenge_routen_an(app, forge: Forge) -> None:
 
     @app.post("/api/forge/anheften")
     def api_forge_anheften(body: dict = Body(...)):  # noqa: B008 - FastAPI liest den Rumpf so
-        return _tu(lambda: forge.anheften(_text(body, "projekt"), _text_oder_nichts(body, "wiki")))
+        def anheften() -> None:
+            projekt = _text(body, "projekt")
+            if modus is not None:
+                modus.pruefe_anheften(projekt)
+            forge.anheften(projekt, _text_oder_nichts(body, "wiki"))
+
+        return _tu(anheften)
+
+    @app.post("/api/forge/einlesen")
+    def api_forge_einlesen():
+        """„Neu einlesen“ (REQ-18, Kriterium 8): das angeheftete Projekt neu lesen lassen."""
+        return _tu(forge.neu_einlesen)
 
     @app.post("/api/forge/aendern")
     def api_forge_aendern(body: dict = Body(...)):  # noqa: B008 - FastAPI liest den Rumpf so
-        return _tu(lambda: forge.aendern(_text_oder_nichts(body, "zusammenfassung"), body.get("startbefehle")))
+        return _tu(
+            lambda: forge.aendern(
+                _text_oder_nichts(body, "zusammenfassung"), body.get("startbefehle"), body.get("bestandsbild")
+            )
+        )
 
     @app.post("/api/forge/bestaetigen")
     def api_forge_bestaetigen():
         return _tu(forge.bestaetigen)
 
     @app.post("/api/forge/loesen")
-    def api_forge_loesen():
-        return _tu(forge.loesen)
+    def api_forge_loesen(body: dict | None = Body(None)):  # noqa: B008 - FastAPI liest den Rumpf so
+        """``aufgehobenes: true`` (das Kreuz im Fenster) löscht auch das Aufgehobene dieses Projekts."""
+
+        def loesen() -> None:
+            if modus is not None:
+                modus.pruefe_loesen()
+            forge.loesen(aufgehobenes=bool(body) and body.get("aufgehobenes") is True)
+            if modus is not None:
+                modus.nach_loesen()
+
+        return _tu(loesen)
 
     @app.post("/api/forge/run")
     def api_forge_run(body: dict = Body(...)):  # noqa: B008 - FastAPI liest den Rumpf so

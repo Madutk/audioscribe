@@ -72,6 +72,24 @@
       <div id="fDa" hidden>
         <div class="field"><label for="fZusammenfassung">Worum geht es</label>
           <textarea id="fZusammenfassung" class="forge-kurz"></textarea></div>
+        <!-- Bestandsbild (REQ-18): was das Einlesen festhaelt, damit der Souffleur den Unterschied zum Bestand nennen kann -->
+        <fieldset class="forge-bestand" id="fBestand">
+          <legend>Bestandsbild <span class="badge warn" id="fBestandGekuerzt" hidden>gekürzt</span>
+            <span class="badge" id="fBestandAufgehoben" title="Der Stand des Projekts ist derselbe wie beim letzten Einlesen – es lief kein Agent." hidden>aus dem Aufgehobenen</span></legend>
+          <p class="hint">Geht im Forge-Modus mit jedem Fenster an den Souffleur und mit einem Build an den Agenten. Die drei Texte zusammen höchstens 4.000 Zeichen; dazu kommen die Zeilen „Seit dem Einlesen geändert“.</p>
+          <p class="forge-grund" id="fBestandFehlt" hidden>Zu diesem Projekt gibt es noch kein Bestandsbild – es wurde angeheftet, bevor es das gab. „Neu einlesen“ legt es an; Analyse und Build gehen auch ohne.</p>
+          <div class="field"><label for="fKann">Was das Werkzeug kann</label>
+            <textarea id="fKann" class="forge-kurz" data-bestand="kann"></textarea></div>
+          <div class="field"><label for="fAufbau">Wie es aufgebaut ist</label>
+            <textarea id="fAufbau" class="forge-kurz" data-bestand="aufbau"></textarea></div>
+          <div class="field"><label for="fAnforderungen">Welche Anforderungen im Projekt stehen</label>
+            <textarea id="fAnforderungen" class="forge-kurz" data-bestand="anforderungen"></textarea></div>
+          <div id="fGeaendertBox" hidden>
+            <p class="forge-fakten">Seit dem Einlesen geändert</p>
+            <ul class="forge-geaendert" id="fGeaendert" translate="no"></ul>
+          </div>
+          <button type="button" class="ghost sm" id="fNeuEinlesen" title="Das Projekt neu lesen lassen – ersetzt Zusammenfassung, Startbefehle und Bestandsbild"><svg class="ic" aria-hidden="true"><use href="#i-rotate-ccw"/></svg>Neu einlesen</button>
+        </fieldset>
         <div class="field">
           <label id="fBefehleTitel">Startbefehle</label>
           <p class="hint" id="fBefehleLeer" hidden>Das Projekt dokumentiert keinen Startweg. Du kannst Befehle von Hand eintragen.</p>
@@ -83,6 +101,7 @@
           <button type="button" id="fBestaetigen"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>Bestätigen</button>
           <button type="button" class="secondary" id="fSpeichern" hidden>Änderungen speichern</button>
           <span class="spacer"></span>
+          <label class="forge-kreuz" title="Sonst bleibt das Bestandsbild für das nächste Anheften dieses Ordners aufgehoben"><input type="checkbox" id="fLoesenAlles" /><span>auch das Aufgehobene löschen</span></label>
           <button type="button" class="danger sm" id="fLoesen">Lösen</button>
         </div>
       </div>
@@ -115,6 +134,14 @@
       <span class="spacer"></span>
       <button type="button" class="ghost sm" id="fNeuesGespraech">Neues Gespräch</button></div>
     <div class="forge-verlauf" id="fVerlauf" aria-live="polite"></div>
+    <!-- Paket (REQ-18): waehrend der Vorschau im Souffleur - vollstaendig, mit Zitaten und Standbildern; gesendet wird es dort mit „Run“ -->
+    <div class="forge-paket" id="fPaket" hidden>
+      <div class="forge-paket-kopf"><span class="badge laeuft">Build – Vorschau</span>
+        <span class="hint" id="fPaketText"></span></div>
+      <ol class="forge-paket-liste" id="fPaketListe"></ol>
+      <p class="hint" id="fPaketWarten" hidden></p>
+      <div class="forge-bildreihe" id="fPaketBilder"></div>
+    </div>
     <div class="forge-bilder" id="fBilder" hidden>
       <p class="hint" id="fBilderText"></p>
       <div class="forge-bildreihe" id="fBildreihe"></div>

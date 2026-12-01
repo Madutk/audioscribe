@@ -1,0 +1,364 @@
+// Forge-Modus (REQ-18, zweite Fassung): Schalter in der Souffleur-Karte (neben „Mitdenken“), die feste Zeile in der
+// Souffleur-Karte (Statustext, „Build“ = Analyse, Vorschau, „Run“, Ergebnis) und der Knopf „an Forge“
+// an der Transkript-Zeile.
+// Der Stand kommt mit dem Live-Poll (s.forge_modus); die Aktionen gehen an /api/forge/… Die Zeile
+// liegt in der Souffleur-Karte und wandert mit ihr ins ausgekoppelte Fenster - $() findet sie dort.
+
+import { tr } from './i18n.js';
+import { $, S, post, esc, icon, toast, cloudCompliant } from './kern.js';
+import { askConfirm, pickFolder } from './dialoge.js';
+
+let stand = null;          // letzter Block aus dem Live-Poll
+let gezeigt = null;        // Fassung des Pakets, die gerade in der Zeile steht - nur sie wird gebaut
+let schaltet = false;      // der Schalter wartet auf den Server
+let wechsel = null;        // ausgekoppelt: Projektwechsel wartet auf den zweiten Schritt {ordner, bis}
+let arbeitet = false;      // ein Knopf der Zeile wartet auf den Server
+let stopScharf = null;     // Timer der Rueckfrage „Wirklich stoppen?“
+let einlesenScharf = null; // Timer der Rueckfrage „Wirklich neu einlesen?“ (nur ausgekoppelt)
+let listeBild = '';        // zuletzt gezeichnete Liste (nur bei Aenderung neu zeichnen)
+const basisname = (pfad) => String(pfad || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+
+/** Verlangt die naechste Sitzung den Forge-Modus? (startLive in live.js) */
+export const forgeAn = () => !!(stand && stand.an);
+
+// --- Schalter in der Sitzungsvorbereitung ---------------------------------------------------
+
+function zeichneSchalter() {
+  const schalter = $('souffleurForgeOn');
+  if (!schalter) return;
+  const an = forgeAn();
+  if (!schaltet) schalter.checked = an;
+  // In einer Sitzung im Forge-Modus bleibt das Projekt, wie es ist (Kriterium 3).
+  schalter.disabled = schaltet || !!(an && stand.gesperrt);
+}
+
+/** Meldung des Schalters: in der Fehlerzeile der Karte - sichtbar auch bei ausgeschaltetem Forge-Modus. */
+const melde = (text) => { $('souffleurErr').textContent = text || ''; };
+
+async function schalte() {
+  const an = $('souffleurForgeOn').checked;
+  melde('');
+  schaltet = true;
+  $('souffleurForgeOn').disabled = true;
+  try {
+    if (!an) {
+      wechsel = null;
+      uebernimm((await post('/api/forge/modus', { an: false })).forge_modus);
+      return;
+    }
+    // Ausgekoppelt, zweiter Schritt der Rueckfrage: derselbe Ordner, jetzt mit Zustimmung.
+    if (wechsel && Date.now() < wechsel.bis) {
+      const ordner = wechsel.ordner;
+      wechsel = null;
+      uebernimm((await post('/api/forge/modus', { an: true, projekt: ordner, loesen: true })).forge_modus);
+      return;
+    }
+    wechsel = null;
+    // Start: das zuletzt gewaehlte Projekt, sonst der Benutzerordner.
+    const start = (stand && stand.ordner) || (S.kontext && S.kontext.neu && S.kontext.neu.speicherort) || '';
+    // Den Dialog des Betriebssystems oeffnet der Server - er geht auch aus dem ausgekoppelten Fenster auf.
+    // Der eingebaute Ausweichdialog gehoert zum Hauptfenster: Ausgekoppelt sagt die Karte, wo er offen ist.
+    if (istAusgekoppelt() && !(S.kontext && S.kontext.dialog_nativ)) {
+      melde(tr('Ordner im Hauptfenster wählen – der Ordnerdialog ist dort offen.'));
+    }
+    const ordner = await pickFolder({ title: tr('Code-Projekt für Forge wählen'), start });
+    melde('');
+    if (!ordner) return;   // abgebrochen: der Schalter bleibt aus
+    let antwort;
+    try {
+      antwort = await post('/api/forge/modus', { an: true, projekt: ordner });
+    } catch (err) {
+      if (!(err.data && err.data.frage === 'loesen')) throw err;
+      // Ein anderes Projekt ist angeheftet: erst nach Ja wird geloest und neu angeheftet (Kriterium 2).
+      const frage = tr('„{alt}“ lösen und „{neu}“ anheften? Das Gespräch in Forge geht dabei verloren; die Projekte bleiben, wie sie sind.',
+        { alt: basisname(err.data.angeheftet), neu: basisname(ordner) });
+      if (istAusgekoppelt()) {
+        // Der Dialog der Oberflaeche gehoert zum Hauptfenster: ausgekoppelt zweistufig, wie „Stop“.
+        wechsel = { ordner, bis: Date.now() + 15000 };
+        melde(frage + ' ' + tr('Zum Bestätigen den Schalter „Forge“ noch einmal einschalten.'));
+        return;
+      }
+      if (!(await askConfirm({ title: tr('Projekt wechseln'), text: frage, ok: tr('Lösen und anheften') }))) return;
+      antwort = await post('/api/forge/modus', { an: true, projekt: ordner, loesen: true });
+    }
+    uebernimm(antwort.forge_modus);
+  } catch (err) {
+    melde(err.message);   // der Grund steht in der Fehlerzeile der Karte; der Schalter bleibt aus
+  } finally {
+    schaltet = false;
+    zeichneSchalter();
+  }
+}
+
+// --- Zeile in der Souffleur-Karte -----------------------------------------------------------
+// Kein Zaehler: Die Zeile sagt immer genau eines (Statustext) und zeigt den Knopf des Zustands -
+// bereit: „Build“; analysiert: keinen; vorschau: „Zurück“ und „Run“; baut: „Stop“.
+
+const ENDE = {
+  erledigt: tr('erledigt'), ohne_aenderung: tr('ohne Änderung'), gescheitert: tr('gescheitert'), abgebrochen: tr('abgebrochen'),
+};
+const HINWEIS = {
+  unbestaetigt: tr('Startbefehle nicht bestätigt – „Run“ geht erst danach.'),
+  kein_bestandsbild: tr('Zu diesem Projekt gibt es kein Bestandsbild – „Neu einlesen“ legt es an.'),
+};
+
+/** Laufzeit seit einem Zeitpunkt des Servers als m:ss - der Server liefert Zeitpunkte, keine fertigen Texte. */
+function dauer(seit, jetzt) {
+  const s = Math.max(0, Math.floor((jetzt || 0) - (seit || jetzt || 0)));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** Der Statustext: genau eine Art (Kriterium 34). */
+function statusText(f) {
+  const st = f.status || {};
+  switch (st.art) {
+    case 'einlesen': return tr('liest Projekt ein … {dauer}', { dauer: dauer(st.seit, f.jetzt) });
+    case 'kein_bestandsbild': return tr('kein Bestandsbild');
+    case 'unbestaetigt': return tr('Startbefehle nicht bestätigt');
+    case 'analysiert': return tr('analysiert … {dauer}', { dauer: dauer(st.seit, f.jetzt) });
+    case 'wertet_aus': return tr('wertet aus …');
+    case 'hoert_zu': return tr('hört weiter zu · zuletzt ausgewertet vor {s} s', { s: Math.max(0, Math.floor(f.jetzt - (st.seit || f.jetzt))) });
+    case 'zieht_nicht_nach': return tr('zieht nicht nach: {grund}', { grund: st.grund || '' });
+    case 'baut': return tr('baut seit {dauer}', { dauer: dauer(st.seit, f.jetzt) }) + (st.schritt ? ` · ${st.schritt}` : '');
+    default: return tr('bereit');
+  }
+}
+
+function stichpunkt(w) {
+  const marke = w.markierung === 'neu' ? `<span class="tag neu">${esc(tr('neu'))}</span>`
+    : w.markierung === 'geaendert' ? `<span class="tag geaendert">${esc(tr('geändert'))}</span>` : '';
+  // Satz und Rueckfrage sind von der KI - oder der Wortlaut der Zeile, von Hand uebernommen.
+  const herkunft = w.herkunft === 'hand' ? `<span class="tag hand">${esc(tr('von Hand'))}</span>`
+    : `<span class="tag ki">${icon('sparkles')}${esc(tr('KI'))}</span>`;
+  const frage = w.rueckfrage ? `<span class="frage">${esc(tr('Ungeklärt: {frage}', { frage: w.rueckfrage }))}</span>` : '';
+  return `<li data-wunsch="${esc(w.kennung)}"><span class="satz">${esc(w.satz)}${herkunft}${marke}</span>`
+    + `<button class="icon-btn" type="button" data-streichen="${esc(w.kennung)}" title="${esc(tr('Wunsch streichen'))}" `
+    + `aria-label="${esc(tr('Wunsch streichen: {satz}', { satz: w.satz }))}">${icon('x')}</button>${frage}</li>`;
+}
+
+function zeichneZeile() {
+  const zeile = $('souffleurForge');
+  if (!zeile) return;
+  const f = stand;
+  const an = forgeAn() && !cloudCompliant();
+  zeile.hidden = !an;
+  document.body.classList.toggle('forge-modus', an);
+  if (!an) { gezeigt = null; listeBild = ''; entschaerfe(); return; }
+  const st = f.status || {};
+  const vorschau = f.zustand === 'vorschau' && !!f.paket;
+  const baut = f.zustand === 'baut';
+  const bereit = f.zustand === 'bereit';
+  $('sfForgeProjekt').textContent = f.projekt;
+  $('sfForgeProjekt').title = f.ordner || '';
+  const text = statusText(f);
+  $('sfForgeStatus').textContent = text;
+  $('sfForgeStatus').title = text;   // im kleinen Fenster abgeschnitten: der ganze Text als Tooltip
+
+  $('sfForgeZurueck').hidden = !vorschau;
+  $('sfForgeStop').hidden = !baut;
+  if (!baut) entschaerfe();
+  const knopf = $('sfForgeBuild');
+  knopf.hidden = !(bereit || vorschau);
+  // Derselbe Knopf: in bereit „Build“ (startet die Analyse), in der Vorschau „Run“ (bauen) - nie von selbst.
+  knopf.textContent = vorschau ? tr('Run') : tr('Build');
+  knopf.className = vorschau ? 'sm' : 'secondary sm';
+  // Einlesen, fehlendes Bestandsbild und unbestaetigte Startbefehle sperren „Build“ nicht.
+  knopf.disabled = arbeitet || (vorschau && f.paket.wuensche.length === 0);
+  knopf.title = vorschau ? tr('Das gezeigte Paket an Forge übergeben')
+    : tr('Aus dem seit dem letzten Build Gesagten die Wünsche lesen – es wird noch nichts gebaut');
+
+  // Zweite, kleinere Zeile: Einlesen, fehlendes Bestandsbild oder unbestaetigte Startbefehle, mit dem
+  // Knopf dazu. Ist der Hinweis selbst der Haupttext (bereit, nichts zu berichten), steht er hier erklaert.
+  const hinweis = bereit && HINWEIS[st.art] ? st.art : f.hinweis;
+  $('sfForgeHinweis').hidden = !hinweis;
+  $('sfForgeHinweisText').textContent = !hinweis ? ''
+    : einlesenScharf && hinweis === 'kein_bestandsbild' ? EINLESEN_FRAGE
+      : hinweis === 'einlesen' ? tr('liest Projekt ein … {dauer}', { dauer: dauer(f.hinweis_seit, f.jetzt) })
+        : HINWEIS[hinweis];
+  $('sfForgeFenster').hidden = hinweis !== 'unbestaetigt';
+  $('sfForgeEinlesen').hidden = hinweis !== 'kein_bestandsbild';
+  $('sfForgeEinlesen').disabled = arbeitet;
+  if (hinweis !== 'kein_bestandsbild') entschaerfeEinlesen();
+
+  // In bereit: warum die letzte Analyse scheiterte. In der Vorschau: warum „Run“ abgelehnt wurde.
+  $('sfForgeErr').textContent = vorschau ? (f.grund || '') : (bereit && st.grund) || '';
+
+  const liste = $('sfForgeListe');
+  liste.hidden = !vorschau;
+  const gekuerzt = !!st.gekuerzt;
+  $('sfForgeWarten').hidden = !(gekuerzt || (vorschau && f.paket.warten > 0));
+  $('sfForgeWarten').textContent = [
+    vorschau && f.paket.warten > 0 ? tr('+{n} warten auf den nächsten Build', { n: f.paket.warten }) : '',
+    gekuerzt ? tr('Analysiert wurden nur die letzten 60 Minuten.') : '',
+  ].filter(Boolean).join(' · ');
+  if (vorschau) {
+    gezeigt = f.paket.fassung;
+    const bild = JSON.stringify(f.paket.wuensche);
+    if (bild !== listeBild) {
+      listeBild = bild;
+      liste.innerHTML = f.paket.wuensche.map(stichpunkt).join('')
+        || `<li class="leer">${esc(tr('Kein Wunsch erkannt – die Vorschau bleibt offen und hört weiter zu.'))}</li>`;
+    }
+  } else {
+    gezeigt = null;
+    listeBild = '';
+    liste.innerHTML = '';
+  }
+
+  // In bereit gehen Ergebnis und Grund nie verloren - auch wenn daneben ein Hinweis ansteht.
+  const e = bereit ? st.ergebnis : null;
+  const box = $('sfForgeErgebnis');
+  box.hidden = !e;
+  if (e) {
+    const dateien = e.dateien === 1 ? tr('1 Datei geändert') : tr('{n} Dateien geändert', { n: e.dateien });
+    const antwort = e.antwort || e.grund || '';
+    box.innerHTML = `<span class="tag forge" translate="no">Forge</span> <b>${esc(ENDE[e.zustand] || e.zustand || '')}</b> · ${esc(dateien)}`
+      + (antwort ? ` · <span class="antwort">${esc(antwort)}</span>` : '');
+  }
+}
+
+// Derselbe Wortlaut wie im Forge-Fenster (forge.js).
+const EINLESEN_FRAGE = tr('Projekt neu einlesen? Zusammenfassung, Startbefehle und Bestandsbild werden ersetzt; danach bestätigst du die Startbefehle neu.');
+/** Liegt die Souffleur-Karte gerade im ausgekoppelten Fenster? Dort gibt es keinen Dialog der Seite. */
+function istAusgekoppelt() { const z = $('souffleurForge'); return !!z && z.ownerDocument !== document; }
+
+function entschaerfeEinlesen() {
+  if (einlesenScharf) { clearTimeout(einlesenScharf); einlesenScharf = null; }
+  const knopf = $('sfForgeEinlesen');
+  if (!knopf) return;
+  knopf.classList.remove('scharf');
+  knopf.textContent = tr('Neu einlesen');
+}
+
+function entschaerfe() {
+  if (stopScharf) { clearTimeout(stopScharf); stopScharf = null; }
+  const knopf = $('sfForgeStop');
+  if (!knopf) return;
+  knopf.classList.remove('scharf');
+  $('sfForgeStopLabel').textContent = tr('Stop');
+}
+
+function uebernimm(block) {
+  if (block === undefined) return;
+  stand = block || null;
+  zeichneSchalter();
+  zeichneZeile();
+  zeichneZeilenknoepfe();
+}
+
+/** Eine Aktion der Zeile: Die Antwort traegt den neuen Stand; ein Grund erscheint in der Zeile. */
+async function tu(pfad, body) {
+  if (arbeitet) return;
+  arbeitet = true;
+  $('sfForgeErr').textContent = '';
+  try {
+    uebernimm((await post(pfad, body || {})).forge_modus);
+  } catch (err) {
+    // Etwa: Das Paket hat sich geaendert - die Antwort traegt dann die neue Fassung, die jetzt gezeigt wird.
+    if (err.data && err.data.forge_modus) uebernimm(err.data.forge_modus);
+    $('sfForgeErr').textContent = err.message;
+  } finally {
+    arbeitet = false;
+    zeichneZeile();
+  }
+}
+
+if ($('souffleurForge')) {
+  $('souffleurForgeOn').addEventListener('change', schalte);
+  $('sfForgeBuild').onclick = () => {
+    if (stand && stand.zustand === 'vorschau') tu('/api/forge/build/run', { fassung: gezeigt });
+    else tu('/api/forge/build/analyse');
+  };
+  // Kriterium 35: das Forge-Fenster oeffnen oder nach vorn holen - dasselbe benannte Fenster wie der
+  // Knopf „Forge“ der Hauptoberflaeche (main.js); dort werden die Startbefehle gezeigt. Geht auch aus
+  // dem ausgekoppelten Fenster. Bestaetigt wird nur im Forge-Fenster.
+  $('sfForgeFenster').onclick = () => {
+    const fenster = window.open('/forge#startbefehle', 'audioscribe-forge', 'popup,width=1320,height=900');
+    if (fenster) fenster.focus();
+  };
+  // Kriterium 36: „Neu einlesen“ ruft die vorhandene Route; von selbst wird nicht eingelesen. Das
+  // Einlesen kostet - der Knopf fragt deshalb nach, mit demselben Wortlaut wie im Forge-Fenster. Im
+  // ausgekoppelten Fenster gibt es keinen Dialog: dort zweistufig wie „Stop“ (die Frage steht in der Zeile).
+  $('sfForgeEinlesen').onclick = async () => {
+    $('sfForgeErr').textContent = '';
+    if (istAusgekoppelt()) {
+      if (!einlesenScharf) {
+        $('sfForgeEinlesen').textContent = tr('Wirklich neu einlesen?');
+        $('sfForgeEinlesen').classList.add('scharf');
+        einlesenScharf = setTimeout(() => { entschaerfeEinlesen(); zeichneZeile(); }, 6000);
+        zeichneZeile();
+        return;
+      }
+      entschaerfeEinlesen();
+    } else if (!(await askConfirm({ title: tr('Neu einlesen'), text: EINLESEN_FRAGE, ok: tr('Neu einlesen') }))) {
+      return;
+    }
+    try { await post('/api/forge/einlesen', {}); } catch (err) { $('sfForgeErr').textContent = err.message; }
+  };
+  $('sfForgeZurueck').onclick = () => tu('/api/forge/build/zurueck');
+  $('sfForgeListe').addEventListener('click', (ev) => {
+    const knopf = ev.target.closest('[data-streichen]');
+    if (knopf) tu('/api/forge/build/streichen', { kennung: knopf.dataset.streichen });
+  });
+  // Wie der Stop-Knopf der Aufnahmeleiste: Der erste Klick fragt nur nach.
+  $('sfForgeStop').onclick = () => {
+    if (!stopScharf) {
+      $('sfForgeStopLabel').textContent = tr('Wirklich stoppen?');
+      $('sfForgeStop').classList.add('scharf');
+      stopScharf = setTimeout(entschaerfe, 3000);
+      return;
+    }
+    entschaerfe();
+    post('/api/forge/stop', {}).catch((err) => { $('sfForgeErr').textContent = err.message; });
+  };
+}
+
+// --- „an Forge“ an der Transkript-Zeile -------------------------------------------------------
+
+/** Den Knopf an eine fertige Transkript-Zeile haengen (live.js: addLiveEvent). Sichtbar ist er nur
+ *  im Forge-Modus (style.css: body.forge-modus); Vorschauzeilen bekommen keinen. */
+export function forgeKnopf(zeile, segmentId) {
+  if (cloudCompliant() || zeile.querySelector('.an-forge')) return;
+  const knopf = document.createElement('button');
+  knopf.type = 'button';
+  knopf.className = 'an-forge';
+  knopf.dataset.anForge = segmentId;
+  knopf.textContent = tr('an Forge');
+  knopf.title = tr('Diese Zeile als Wunsch für Forge festhalten');
+  zeile.append(knopf);
+  if (stand && stand.an && (stand.zeilen || []).includes(Number(segmentId))) erledigt(knopf);
+}
+
+function erledigt(knopf) {
+  knopf.disabled = true;
+  knopf.textContent = tr('bei Forge');
+  knopf.title = tr('Zu dieser Zeile gibt es schon einen Wunsch.');
+}
+
+function zeichneZeilenknoepfe() {
+  if (!forgeAn()) return;
+  const zeilen = new Set(stand.zeilen || []);
+  for (const knopf of document.querySelectorAll('#liveText .an-forge:not(:disabled)')) {
+    if (zeilen.has(Number(knopf.dataset.anForge))) erledigt(knopf);
+  }
+}
+
+document.addEventListener('click', async (ev) => {
+  const knopf = ev.target.closest && ev.target.closest('.an-forge');
+  if (!knopf || knopf.disabled) return;
+  knopf.disabled = true;
+  try {
+    const antwort = await post('/api/forge/wunsch', { segment_id: Number(knopf.dataset.anForge) });
+    erledigt(knopf);
+    uebernimm(antwort.forge_modus);
+    toast(antwort.neu ? tr('Als Wunsch für Forge festgehalten.') : antwort.meldung);
+  } catch (err) {
+    knopf.disabled = false;
+    toast(err.message, 'fehler');
+  }
+});
+
+/** Aus dem Live-Poll (live.js: pollLive). */
+export function renderForgeModus(s) {
+  uebernimm(s.forge_modus || null);
+}

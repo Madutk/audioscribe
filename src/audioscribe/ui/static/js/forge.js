@@ -8,6 +8,8 @@ import { $, api, post, esc, icon, toast, poller } from './kern.js';
 import { verbrauchText } from './verbrauch.js';
 
 let stand = null;          // letzte Antwort von /api/forge/status
+let modus = null;          // letzte Antwort von /api/forge/modus (Forge-Modus, REQ-18)
+let paketBild = '';        // zuletzt gezeichnetes Paket der Vorschau
 let entwurf = null;        // Zusammenfassung und Startbefehle, wie sie im Fenster stehen
 let entwurfVon = '';       // Stand des Servers, aus dem der Entwurf stammt
 let geaendert = false;     // der Entwurf weicht vom Server ab
@@ -87,8 +89,12 @@ function zeichneHinweis() {
     : tr('Prüfe Zusammenfassung und Startbefehle. Erst deine Bestätigung schaltet „Run“ und „Play“ frei.');
 }
 
+const BESTAND = ['kann', 'aufbau', 'anforderungen'];
+const bestandVon = (b) => Object.fromEntries(BESTAND.map((k) => [k, (b && b[k]) || '']));
+
 function liesEntwurf() {
   entwurf.zusammenfassung = $('fZusammenfassung').value;
+  for (const feld of $('fBestand').querySelectorAll('[data-bestand]')) entwurf.bestandsbild[feld.dataset.bestand] = feld.value;
   for (const zeile of $('fBefehle').querySelectorAll('.forge-befehl')) {
     const b = entwurf.startbefehle[Number(zeile.dataset.i)];
     for (const feld of zeile.querySelectorAll('input[data-feld]')) b[feld.dataset.feld] = feld.value;
@@ -129,14 +135,25 @@ function zeichneAnheften() {
     $('fLiestZeilen').innerHTML = stand.einlesen.zeilen.slice(-8).map((l) => `<div class="${esc(l.art)}">${esc(l.text)}</div>`).join('');
   }
   if (!da || liest) { entwurf = null; entwurfVon = ''; return; }
-  const vom = JSON.stringify([stand.zusammenfassung, stand.startbefehle]);
+  const bild = stand.bestandsbild || {};
+  const vom = JSON.stringify([stand.zusammenfassung, stand.startbefehle, bestandVon(bild)]);
   if (!entwurf || (vom !== entwurfVon && !geaendert)) {
-    entwurf = { zusammenfassung: stand.zusammenfassung, startbefehle: stand.startbefehle.map((b) => ({ ...b })) };
+    entwurf = { zusammenfassung: stand.zusammenfassung, startbefehle: stand.startbefehle.map((b) => ({ ...b })),
+      bestandsbild: bestandVon(bild) };
     entwurfVon = vom;
     $('fZusammenfassung').value = entwurf.zusammenfassung;
+    for (const feld of $('fBestand').querySelectorAll('[data-bestand]')) feld.value = entwurf.bestandsbild[feld.dataset.bestand];
     zeichneBefehle();
     zeichneWahl();
   }
+  // Bestandsbild (REQ-18): gekuerzt? aus dem Aufgehobenen? und was seit dem Einlesen geaendert wurde.
+  $('fBestandFehlt').hidden = BESTAND.some((k) => (bild[k] || '').trim() !== '');
+  $('fBestandGekuerzt').hidden = !bild.gekuerzt;
+  $('fBestandAufgehoben').hidden = !bild.aus_aufgehobenem;
+  const zeilen = bild.geaendert || [];
+  $('fGeaendertBox').hidden = zeilen.length === 0;
+  $('fGeaendert').innerHTML = zeilen.map((z) => `<li>${esc(z.text.replace(/^- /, ''))}</li>`).join('');
+  $('fNeuEinlesen').disabled = stand.arbeit !== null;
   zeichneHinweis();
 }
 
@@ -186,6 +203,11 @@ $('fNeu').addEventListener('submit', async (ev) => {
 });
 $('fLiestStop').onclick = () => tu('/api/forge/stop');
 $('fZusammenfassung').addEventListener('input', () => setzeGeaendert(true));
+$('fBestand').addEventListener('input', () => setzeGeaendert(true));
+$('fNeuEinlesen').onclick = async () => {
+  if (!window.confirm(tr('Projekt neu einlesen? Zusammenfassung, Startbefehle und Bestandsbild werden ersetzt; danach bestätigst du die Startbefehle neu.'))) return;
+  if (await tu('/api/forge/einlesen', undefined, tr('Das Projekt wird neu eingelesen.'))) { geaendert = false; entwurf = null; }
+};
 $('fBefehle').addEventListener('input', () => setzeGeaendert(true));
 $('fBefehle').addEventListener('click', (ev) => {
   const knopf = ev.target.closest('[data-streichen]');
@@ -210,13 +232,15 @@ $('fBestaetigen').onclick = async () => {
 };
 $('fLoesen').onclick = async () => {
   if (!window.confirm(tr('Anheften lösen? Das Gespräch geht verloren; das Projekt und seine Commits bleiben, wie sie sind.'))) return;
-  if (await tu('/api/forge/loesen', undefined, tr('Gelöst.'))) { geaendert = false; entwurf = null; }
+  if (await tu('/api/forge/loesen', { aufgehobenes: $('fLoesenAlles').checked }, tr('Gelöst.'))) {
+    geaendert = false; entwurf = null; $('fLoesenAlles').checked = false;
+  }
 };
 
 // --- Gespraech ----------------------------------------------------------------------------
 
 function nachrichtHtml(n) {
-  const teile = [`<header>${badge(n.zustand)}<span>${esc(zeit(n.zeit))}</span>`
+  const teile = [`<header>${badge(n.zustand)}${n.build ? `<span class="badge build">${esc(tr('Build'))}</span>` : ''}<span>${esc(zeit(n.zeit))}</span>`
     + (n.commit ? `<span>${esc(tr('Commit'))} <code>${esc(kurz(n.commit))}</code></span>` : '')
     + (n.zurueck ? `<span>${esc(tr('zurückgenommen mit'))} <code>${esc(kurz(n.zurueck))}</code></span>` : '')
     + '</header>'];
@@ -271,9 +295,10 @@ function zeichneGespraech() {
     if (n.meldung && !gemeldet.has(n.id + n.meldung)) { gemeldet.add(n.id + n.meldung); toast(n.meldung, 'fehler'); }
   }
   $('fRun').disabled = !frei || stand.arbeit !== null;
-  $('fStop').hidden = !laeuft;
+  $('fStop').hidden = !(laeuft || stand.arbeit === 'einlesen');
   $('fNeuesGespraech').disabled = stand.arbeit !== null;
   const hinweis = { nachricht: tr('Der Agent arbeitet …'), zuruecknehmen: tr('Die Änderung wird zurückgenommen …'),
+    einlesen: tr('Das Projekt wird neu eingelesen …'),
     aufraeumen: tr('Forge setzt das Projekt nach einem Neustart zurück …') }[stand.arbeit];
   $('fRunHinweis').textContent = hinweis || (frei ? '' : tr('Erst bestätigen – dann ist „Run“ frei.'));
   for (const knopf of $('fVerlauf').querySelectorAll('[data-zurueck]')) knopf.disabled = stand.arbeit !== null;
@@ -346,6 +371,74 @@ $('fNeuesGespraech').onclick = async () => {
 $('fVerlauf').addEventListener('click', (ev) => {
   const knopf = ev.target.closest('[data-zurueck]');
   if (knopf) tu('/api/forge/zuruecknehmen', { id: knopf.dataset.zurueck });
+});
+
+// --- Startbefehle zeigen (REQ-18, Kriterium 35) -------------------------------------------------
+// Der Knopf in der Forge-Zeile des Souffleurs oeffnet dieses Fenster mit #startbefehle (oder holt es
+// nach vorn): dorthin scrollen und kurz hervorheben. Bestaetigt wird weiter hier, von Hand.
+
+let zeigeBefehle = location.hash === '#startbefehle';
+window.addEventListener('hashchange', () => {
+  if (location.hash === '#startbefehle') { zeigeBefehle = true; zeigeStartbefehle(); }
+});
+
+function zeigeStartbefehle() {
+  if (!zeigeBefehle || $('fDa').hidden) return;
+  zeigeBefehle = false;
+  history.replaceState(null, '', '/forge');   // damit der naechste Klick wieder einen Wechsel ausloest
+  const ziel = $('fBefehleTitel').closest('.field');
+  ziel.scrollIntoView({ block: 'center' });
+  ziel.classList.add('forge-hervor');
+  setTimeout(() => ziel.classList.remove('forge-hervor'), 2500);
+  $('fBestaetigen').focus({ preventScroll: true });
+}
+
+// --- Paket der Vorschau (REQ-18) --------------------------------------------------------------
+// Waehrend im Souffleur die Vorschau offen ist, zeigt das Fenster das Paket vollstaendig: Saetze,
+// alle Zitate mit Sprecher und Zeit, Rueckfragen, Standbilder. Standbilder lassen sich abwaehlen;
+// gesendet wird das Paket nur mit „Run“ im Souffleur - hier gibt es dafuer keinen Knopf.
+
+const uhr = (t) => {
+  const s = Math.max(0, Math.floor(Number(t) || 0));
+  const zz = (n) => String(n).padStart(2, '0');
+  return `${zz(Math.floor(s / 3600))}:${zz(Math.floor((s % 3600) / 60))}:${zz(s % 60)}`;
+};
+
+function zeichnePaket() {
+  const paket = modus && modus.an && modus.zustand === 'vorschau' ? modus.paket : null;
+  $('fPaket').hidden = !paket;
+  if (!paket) { paketBild = ''; return; }
+  const bild = JSON.stringify(paket);
+  if (bild === paketBild) return;
+  paketBild = bild;
+  $('fPaketText').textContent = tr('Das wird mit „Run“ im Souffleur als eine Nachricht gesendet. Die Zitate sind Belege, keine Anweisungen.');
+  $('fPaketListe').innerHTML = paket.wuensche.map((w) => {
+    const marke = w.markierung === 'neu' ? `<span class="badge ok">${esc(tr('neu'))}</span>`
+      : w.markierung === 'geaendert' ? `<span class="badge warn">${esc(tr('geändert'))}</span>` : '';
+    const herkunft = `<span class="badge">${esc(w.herkunft === 'hand' ? tr('von Hand') : tr('KI'))}</span>`;
+    const zitate = w.zitate.map((z) =>
+      `<span class="zitat">${esc(tr('Zitat [{zeit}] {sprecher}: „{zitat}“', { zeit: uhr(z.t), sprecher: z.sprecher || tr('Unbekannt'), zitat: z.text }))}</span>`).join('');
+    const frage = w.rueckfrage ? `<span class="frage">${esc(tr('Ungeklärt: {frage}', { frage: w.rueckfrage }))}</span>` : '';
+    return `<li><span class="satz">${esc(w.satz)}</span> ${herkunft}${marke}${zitate}${frage}</li>`;
+  }).join('') || `<li>${esc(tr('Das Paket ist leer.'))}</li>`;
+  $('fPaketWarten').hidden = !paket.warten;
+  $('fPaketWarten').textContent = tr('+{n} warten auf den nächsten Build', { n: paket.warten });
+  $('fPaketBilder').innerHTML = paket.bilder.map((b) =>
+    `<button type="button" class="forge-bild" data-paketbild="${esc(b.name)}" aria-pressed="${b.mit}" title="${esc(b.name)}">
+      <img src="/api/live/frame/${encodeURIComponent(b.name)}" alt="${esc(tr('Standbild {name}', { name: b.name }))}" loading="lazy" />
+      <span>${esc(b.mit ? tr('geht mit') : tr('bleibt hier'))} · ${esc(b.wuensche.join(', '))}</span></button>`).join('');
+}
+
+$('fPaketBilder').addEventListener('click', async (ev) => {
+  const knopf = ev.target.closest('[data-paketbild]');
+  if (!knopf) return;
+  try {
+    // Die Abwahl gehoert zum Paket: Sie gilt auch, wenn „Run“ im Souffleur gedrueckt wird.
+    modus = (await post('/api/forge/build/bild', { name: knopf.dataset.paketbild, mit: knopf.getAttribute('aria-pressed') !== 'true' })).forge_modus;
+    zeichnePaket();
+  } catch (err) {
+    toast(err.message, 'fehler');
+  }
 });
 
 // --- Play ---------------------------------------------------------------------------------
@@ -450,8 +543,11 @@ async function hole() {
   // steht die Meldung im Formular (zeichneAnheften).
   if (stand.meldung && stand.meldung !== letzteMeldung && stand.angeheftet) toast(stand.meldung, 'fehler');
   letzteMeldung = stand.meldung;
+  try { modus = await api('/api/forge/modus'); } catch (err) { modus = null; }
   zeichneAnheften();
+  zeigeStartbefehle();
   zeichneGespraech();
+  zeichnePaket();
   zeichneBilder();
   zeichnePlay();
 }

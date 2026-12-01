@@ -595,8 +595,30 @@
         </div>
         <!-- Mitdenker: zweite, langsame Spur (Vorgabe aus) - denkt alle ein bis zwei Minuten über das Gespräch nach -->
         <label class="sf-mitdenken" id="souffleurMitdenkenWahl" title="Die KI denkt alle ein bis zwei Minuten mit: bestätigt Aussagen aus dem Wiki, denkt Ideen weiter, hält Erkenntnisse fest"><input type="checkbox" id="souffleurMitdenkenOn" />Mitdenken</label>
+        <!-- Forge-Modus (REQ-18): Schalter gleich gebaut wie „Mitdenken“; Einschalten fragt nach dem Ordner des Code-Projekts, gemerkt wird er nicht -->
+        <label class="sf-mitdenken" id="souffleurForgeWahl" data-ohne="cloud-compliant" title="Forge-Modus: „Build“ in der Zeile darunter liest aus dem Gesagten die Änderungswünsche für ein Code-Projekt und zeigt sie, „Run“ übergibt sie an Forge. Einschalten fragt nach dem Ordner des Projekts."><input type="checkbox" id="souffleurForgeOn" />Forge</label>
       </div>
       <div class="err" id="souffleurErr"></div>
+      <!-- Forge-Modus (REQ-18): feste Zeile ausserhalb der Scrollflaeche - Projekt, Statustext, Knopf des Zustands; nur im Forge-Modus im Bild -->
+      <div class="sf-forge" id="souffleurForge" data-ohne="cloud-compliant" hidden>
+        <div class="sf-forge-kopf">
+          <span class="tag forge" translate="no">Forge</span>
+          <b class="sf-forge-projekt" id="sfForgeProjekt" translate="no"></b>
+          <span class="sf-forge-status" id="sfForgeStatus"></span>
+          <span class="spacer"></span>
+          <button class="ghost sm" type="button" id="sfForgeZurueck" hidden>Zurück</button>
+          <button class="secondary sm" type="button" id="sfForgeBuild">Build</button>
+          <button class="start danger sm" type="button" id="sfForgeStop" hidden><svg class="ic" aria-hidden="true"><use href="#i-square"/></svg><span id="sfForgeStopLabel">Stop</span></button>
+        </div>
+        <!-- Zweite, kleinere Zeile: fehlendes Bestandsbild oder unbestaetigte Startbefehle - mit dem Knopf dazu -->
+        <p class="hint sf-forge-hinweis" id="sfForgeHinweis" hidden><span id="sfForgeHinweisText"></span>
+          <button class="ghost sm" type="button" id="sfForgeFenster" hidden>Startbefehle ansehen</button>
+          <button class="ghost sm" type="button" id="sfForgeEinlesen" hidden>Neu einlesen</button></p>
+        <ol class="sf-forge-liste" id="sfForgeListe" aria-label="Paket für den Build" hidden></ol>
+        <p class="hint sf-forge-warten" id="sfForgeWarten" hidden></p>
+        <p class="err" id="sfForgeErr"></p>
+        <div class="sf-forge-ergebnis" id="sfForgeErgebnis" hidden></div>
+      </div>
 
       <!-- Einzige Scrollflaeche der Karte: Essenz, Leitfaden (Fokus), Hinweis-Strom, offene Punkte -->
       <div class="sf-body" id="souffleurBody">

@@ -12,6 +12,7 @@ import { addHint, addGedanke, markSegment, hintBySeg, renderSouffleur, resetSouf
 import { ladeVorgeschichte, demoZustand, vorspann } from './demo.js';
 import { pipStatus, umschalten as souffleurPip, einkoppeln as souffleurEinkoppeln, istAusgekoppelt, pipMoeglich } from './souffleur-pip.js';
 import { tr, englisch } from './i18n.js';
+import { forgeAn, forgeKnopf, renderForgeModus } from './forge-modus.js';
 
 const zahl = (v) => v.toLocaleString(englisch ? 'en-US' : 'de-DE');
 
@@ -377,6 +378,7 @@ async function startLive(resume) {
       raum: !test && $('liveRaum').checked,
       refine: $('liveRefine').checked,
       refine_model: $('liveRefineModel').value,
+      forge: forgeAn(),  // Forge-Modus (REQ-18): Die Sitzung sammelt Wuensche - massgeblich ist der Server
     });
     resetLiveView();
     pollLive();
@@ -408,6 +410,7 @@ function addLiveEvent(ev) {
     el.innerHTML = `<span class="ts">[${tc(ev.start)}]</span><span class="who">${esc(ev.speaker)}:</span> `
       + `${esc(ev.text)}<span class="lag" title="${tr('Verzögerung bis zur Anzeige')}">${secs(ev.delay)}</span>`;
     insertByTime(el, ev.start);
+    forgeKnopf(el, ev.id);  // „an Forge“ (REQ-18) - sichtbar nur im Forge-Modus
     // Der Hinweis kann vor seiner Zeile angekommen sein (Sortierung nach Zeit): Markierung nachziehen.
     const hint = hintBySeg.get(ev.id);
     if (hint) markSegment(hint);
@@ -545,6 +548,7 @@ async function pollLive() {
   renderFazit(s.fazit);
   renderAuswertung(s.auswertung);
   renderSouffleur(s);
+  renderForgeModus(s);
   liveDir = s.dir || null;
   liveBeendet = !running && s.phase === 'beendet' && !!s.dir && modus() !== 'demo';
   // Automatisch gespeichert (Nachlauf) oder frueher per Dialog - der Server kennt den Vermerk.

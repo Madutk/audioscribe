@@ -280,10 +280,10 @@ def test_einlesen_block():
     assert agent_forge.einlesen_block(gut) == {"zusammenfassung": "Z", "startbefehle": []}
     assert agent_forge.einlesen_block("ohne Block") is None
     assert agent_forge.einlesen_block("```forge-einlesen\n{kaputt\n```") is None
-    assert fg.pruefe_einlesen({"zusammenfassung": "Z", "startbefehle": [{"befehl": "a", "fundstelle": "R"}]}) == (
-        "Z",
-        [{"befehl": "a", "fundstelle": "R", "adresse": ""}],
-    )
+    bild = {"kann": "K", "aufbau": "A", "anforderungen": "N"}
+    assert fg.pruefe_einlesen(
+        {"zusammenfassung": "Z", "startbefehle": [{"befehl": "a", "fundstelle": "R"}], "bestandsbild": bild}
+    ) == ("Z", [{"befehl": "a", "fundstelle": "R", "adresse": ""}], bild, False)
     for kaputt in (
         None,
         {"zusammenfassung": "", "startbefehle": []},
@@ -545,7 +545,9 @@ def test_g_forge_merkt_sich_nur_im_konfigurationsordner(umg):
     forge.aendern("Z", forge.status()["startbefehle"])
     forge.bestaetigen()
     neu = set(dateien(umg.tmp)) - davor
-    assert neu == {"config/forge/forge.json"}
+    # REQ-18, Kriterium 7: dazu das Aufgehobene je Projektordner - ebenfalls im Konfigurationsordner.
+    aufgehoben = f"config/forge-bestand/{fg.projekt_kennung(str(p.resolve()))}/bestand.json"
+    assert neu == {"config/forge/forge.json", aufgehoben}
     assert set(json.loads(einstellungen.read_text(encoding="utf-8"))) == schluessel
     assert git(p, "status", "--porcelain") == ""
     assert not list(p.rglob("projekt.json"))
@@ -969,7 +971,7 @@ def test_was_der_agent_bekommt(umg):
         "a = json.loads(sys.stdin.readline())\n"
         "print('[Agent] ' + json.dumps(a, ensure_ascii=False), flush=True)\n"
         "if a['art'] == 'einlesen':\n"
-        '    print(\'[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": []}\', flush=True)\n'
+        '    print(\'[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": [], "bestandsbild": {"kann": "K", "aufbau": "A", "anforderungen": "N"}}\', flush=True)\n'
         "else:\n"
         "    print('[Forge-Sitzung] sitzung-' + str(len(a.get('resume') or '')), flush=True)\n",
         encoding="utf-8",
@@ -1072,7 +1074,7 @@ def test_mitgegangene_bilder_darf_der_agent_lesen_andere_nicht(umg):
         "from audioscribe.agent import forge\n"
         "a = forge.ForgeAuftrag.aus_dict(json.loads(sys.stdin.readline()))\n"
         "if a.nur_lesen:\n"
-        '    print(\'[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": []}\', flush=True)\n'
+        '    print(\'[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": [], "bestandsbild": {"kann": "K", "aufbau": "A", "anforderungen": "N"}}\', flush=True)\n'
         "    sys.exit(0)\n"
         "print('[Forge-Sitzung] s', flush=True)\n"
         "for b in sorted((a.sitzungsordner / 'frames').iterdir()):\n"
@@ -1266,7 +1268,9 @@ def test_af_variante_cloud_compliant_sperrt_forge(app, monkeypatch):
     from fastapi.testclient import TestClient
 
     routen = _forge_routen(app)
-    assert len(routen) == 11 and ("POST", "/api/forge/run") in routen and ("POST", "/api/forge/play") in routen
+    # 11 aus REQ-17, dazu 9 des Forge-Modus (REQ-18): Schalter, „Neu einlesen“, „an Forge“, Build.
+    assert len(routen) == 20 and ("POST", "/api/forge/run") in routen and ("POST", "/api/forge/play") in routen
+    assert ("POST", "/api/forge/modus") in routen and ("POST", "/api/forge/build/run") in routen
     monkeypatch.setattr(variante, "VARIANTE", variante.CLOUD_COMPLIANT)
     assert os.environ["AUDIOSCRIBE_FORGE_AGENT"] == "attrappe"  # auch mit Attrappe gesperrt
     with TestClient(app, base_url=BASIS) as c:
@@ -1358,7 +1362,7 @@ import json, sys
 a = json.loads(sys.stdin.readline())
 print('[Agent-Status] ' + json.dumps({"verbrauch": {"eingabe": 5, "ausgabe": 7, "kosten_usd": 0.02, "aufrufe": 1}}), flush=True)
 if a["art"] == "einlesen":
-    print('[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": []}', flush=True)
+    print('[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": [], "bestandsbild": {"kann": "K", "aufbau": "A", "anforderungen": "N"}}', flush=True)
 else:
     print("[Agent] ok", flush=True)
 """
@@ -1544,7 +1548,7 @@ import json, sys, time
 from pathlib import Path
 a = json.loads(sys.stdin.readline())
 if a["art"] == "einlesen":
-    print('[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": []}', flush=True)
+    print('[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": [], "bestandsbild": {"kann": "K", "aufbau": "A", "anforderungen": "N"}}', flush=True)
     sys.exit(0)
 p = Path(a["projekt"])
 (p / "gruss.py").write_text("# vom Agenten\\n", encoding="utf-8")
@@ -1679,7 +1683,7 @@ import json, sys, uuid
 a = json.loads(sys.stdin.readline())
 if a["art"] == "einlesen":
     print("[Forge-Sitzung] 11111111-1111-4111-8111-111111111111", flush=True)
-    print('[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": []}', flush=True)
+    print('[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": [], "bestandsbild": {"kann": "K", "aufbau": "A", "anforderungen": "N"}}', flush=True)
     sys.exit(0)
 print("[Forge-Sitzung] " + (a.get("resume") or str(uuid.uuid4())), flush=True)
 print("[Agent] " + json.dumps(a, ensure_ascii=False), flush=True)
@@ -2033,7 +2037,7 @@ from pathlib import Path
 from audioscribe.agent import forge
 a = forge.ForgeAuftrag.aus_dict(json.loads(sys.stdin.readline()))
 if a.nur_lesen:
-    print('[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": []}', flush=True)
+    print('[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": [], "bestandsbild": {"kann": "K", "aufbau": "A", "anforderungen": "N"}}', flush=True)
     sys.exit(0)
 spiel = forge._Attrappe(a, lambda zeile: print(zeile, flush=True))
 p = a.projekt
