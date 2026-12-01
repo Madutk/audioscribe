@@ -234,6 +234,9 @@ class Speicher:
         self._nachziehen = False
         self._fenster_laeuft = False
         self._fenster_zuletzt: float | None = None  # Wanduhr: wann zuletzt ein Fenster ausgewertet wurde
+        # Segmente eines Fenster-Aufrufs, der mit Forge-Zusatz hinausgegangen und noch nicht zurück
+        # ist: Sie gehören nicht zur Strecke einer Analyse, die währenddessen beginnt.
+        self._unterwegs: set[int] = set()
 
     # --- Sitzung und Bestandsbild --------------------------------------------------------------
 
@@ -244,6 +247,7 @@ class Speicher:
             self._naechste = 1
             self._sitzung = None
             self._ausgewertet = set()
+            self._unterwegs = set()
             self._nachziehen = False
             self._fenster_laeuft = False
             self._fenster_zuletzt = None
@@ -286,12 +290,29 @@ class Speicher:
         with self._lock:
             return self._nachziehen
 
-    def melde_fenster(self, laeuft: bool, zeit: float | None = None) -> None:
-        """Der Souffleur meldet: Ein Aufruf mit Forge-Zusatz läuft bzw. ist (zur Zeit ``zeit``) fertig."""
+    def beginne_fenster(self, segment_ids: object) -> None:
+        """Der Souffleur meldet: Ein Aufruf mit Forge-Zusatz geht für diese Segmente hinaus."""
         with self._lock:
-            self._fenster_laeuft = bool(laeuft)
-            if zeit is not None:
-                self._fenster_zuletzt = zeit
+            self._fenster_laeuft = True
+            self._unterwegs.update(int(i) for i in segment_ids)  # type: ignore[union-attr]
+
+    def beende_fenster(self, segment_ids: object, *, ausgewertet: bool, zeit: float | None = None) -> None:
+        """Der Aufruf ist zurück. ``ausgewertet``: Die Segmente sind zu Wünschen ausgewertet, die
+        Marke rückt über sie. Sonst (der Aufruf ist gescheitert) sind sie wieder unmarkiert und
+        gehören zur Strecke der nächsten Analyse."""
+        ids = {int(i) for i in segment_ids}  # type: ignore[union-attr]
+        with self._lock:
+            self._fenster_laeuft = False
+            self._unterwegs -= ids
+            if ausgewertet:
+                self._ausgewertet |= ids
+                if zeit is not None:
+                    self._fenster_zuletzt = zeit
+
+    def vergeben(self) -> set[int]:
+        """Segmente, die nicht mehr zur Strecke einer Analyse gehören: ausgewertet oder unterwegs."""
+        with self._lock:
+            return self._ausgewertet | self._unterwegs
 
     def fenster_stand(self) -> tuple[bool, float | None]:
         with self._lock:

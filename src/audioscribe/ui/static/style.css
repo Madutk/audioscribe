@@ -716,3 +716,4 @@ body.pip .pip-bar { display: flex; align-items: center; gap: var(--s2); margin: 
 .seg .an-forge:hover { border-color: var(--accent); color: var(--accent); background: transparent; }
 .seg .an-forge:disabled { cursor: default; border-style: dashed; color: var(--fg-faint); }
 body.forge-modus .seg:not(.partial) .an-forge { display: inline-flex; }
+.sf-forge-hinweis button.scharf { outline: 2px solid var(--warn); outline-offset: 2px; }

@@ -271,13 +271,14 @@ class ForgeModus:
 
     # --- Analyse („Build“) --------------------------------------------------------------------
 
-    def _stand_des_souffleurs(self) -> dict | None:
+    def _stand_des_souffleurs(self, *, mit_segmenten: bool = True) -> dict | None:
         """Was der Souffleur der laufenden bzw. letzten Sitzung für die Analyse hergibt - ``None``
-        ohne Sitzung im Forge-Modus (oder wenn sie zu einem anderen Speicher gehört)."""
+        ohne Sitzung im Forge-Modus (oder wenn sie zu einem anderen Speicher gehört). Für den Status
+        ``mit_segmenten=False``: Er kopiert nicht bei jedem Abruf die ganze Sitzung."""
         souffleur = self._souffleur()
         if souffleur is None or not hasattr(souffleur, "forge_stand"):
             return None
-        stand = souffleur.forge_stand()
+        stand = souffleur.forge_stand(mit_segmenten=mit_segmenten)
         if stand is None or stand.get("speicher") is not self.speicher:
             return None
         return {**stand, "souffleur": souffleur}
@@ -300,7 +301,9 @@ class ForgeModus:
                     }[self._zustand]
                 )
         stand = self._stand_des_souffleurs()
-        fertig = self.speicher.ausgewertet()
+        # Nicht zur Strecke gehört, was ausgewertet ist - und was ein Fenster-Aufruf mit Forge-Zusatz
+        # gerade auswertet: Sein Ergebnis wird übernommen, sobald es da ist.
+        fertig = self.speicher.vergeben()
         alle = sorted(
             (stand or {}).get("segmente") or [], key=lambda s: (float(s.get("start") or 0.0), int(s.get("id") or 0))
         )
@@ -604,7 +607,9 @@ class ForgeModus:
     def _status(self, zustand: str, seit: float | None, kurz: dict, souffleur: dict | None) -> tuple[dict, str | None]:
         """Der Statustext der Zeile: genau eine Art (Kriterium 34), dazu Zeitpunkte - die Laufzeiten
         bildet die Oberfläche. Zweiter Wert: der Hinweis der zweiten, kleineren Zeile."""
-        if kurz["angeheftet"] and kurz["arbeit"] != "einlesen" and not kurz["bestandsbild"]:
+        if kurz["arbeit"] == "einlesen":
+            hinweis = ART_EINLESEN  # an erster Stelle (Kriterium 34)
+        elif kurz["angeheftet"] and not kurz["bestandsbild"]:
             hinweis = ART_KEIN_BESTANDSBILD
         elif kurz["angeheftet"] and kurz["zustand"] == "unbestaetigt":
             hinweis = ART_UNBESTAETIGT
@@ -631,18 +636,20 @@ class ForgeModus:
             if laeuft:
                 return {"art": ART_WERTET_AUS}, hinweis
             return {"art": ART_HOERT_ZU, "seit": zuletzt}, hinweis
-        # bereit
-        if kurz["arbeit"] == "einlesen":
-            return {"art": ART_EINLESEN, "seit": kurz["arbeit_seit"]}, None
-        if hinweis is not None:
-            return {"art": hinweis}, None
+        # bereit: Ergebnis, Grund und Kürzung gehen nie verloren, gleich welche Art gilt. Gibt es
+        # ein Ergebnis oder einen Grund, ist das der Haupttext (Art ``bereit``) und der Hinweis die
+        # zweite Zeile; sonst ist der Hinweis selbst der Haupttext.
         with self._lock:
-            return {
-                "art": ART_BEREIT,
+            bericht = {
                 "ergebnis": dict(self._ergebnis) if self._ergebnis is not None else None,
                 "grund": self._meldung or (kurz["meldung"] if not kurz["angeheftet"] else None),
                 "gekuerzt": self._gekuerzt,
-            }, None
+            }
+        if hinweis is None or bericht["ergebnis"] is not None or bericht["grund"]:
+            return {"art": ART_BEREIT, **bericht}, hinweis
+        if hinweis == ART_EINLESEN:
+            return {"art": ART_EINLESEN, "seit": kurz["arbeit_seit"], **bericht}, None
+        return {"art": hinweis, **bericht}, None
 
     def status(self) -> dict | None:
         """Der Block für den Live-Status und das Forge-Fenster. In der Variante cloud-compliant
@@ -656,7 +663,7 @@ class ForgeModus:
             zustand, projekt, seit = self._zustand, self._projekt, self._seit
             grund, gekuerzt = self._grund, self._gekuerzt
         kurz = self.forge.kurzstand()
-        stand = self._stand_des_souffleurs()
+        stand = self._stand_des_souffleurs(mit_segmenten=False)
         status, hinweis = self._status(zustand, seit, kurz, stand)
         if zustand == VORSCHAU and gekuerzt:
             status["gekuerzt"] = True
@@ -668,6 +675,8 @@ class ForgeModus:
             "jetzt": time.time(),
             "status": status,
             "hinweis": hinweis,
+            # Läuft das Einlesen als Hinweis der zweiten Zeile: seit wann.
+            "hinweis_seit": kurz["arbeit_seit"] if hinweis == ART_EINLESEN else None,
             # Transkript-Zeilen, zu denen es schon einen Wunsch gibt - „an Forge“ ist dort erledigt.
             "zeilen": sorted({z.segment_id for w in self.speicher.alle() for z in w.zitate}),
             "gesperrt": self._laeuft(),

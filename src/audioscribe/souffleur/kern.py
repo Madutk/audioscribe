@@ -382,16 +382,17 @@ class Souffleur:
         if speicher is not None:
             self._log(tr("Souffleur: Forge-Modus eingeschaltet"))
 
-    def forge_stand(self) -> dict | None:
+    def forge_stand(self, *, mit_segmenten: bool = True) -> dict | None:
         """Für die Analyse auf „Build“ (``ui/forge_modus.py``): alle Segmente der Sitzung (auch
         wiederhergestellte und solche im angefangenen Fenster), der Dienst für die Analyse und ob
-        der Souffleur gerade auswerten kann. ``None``, wenn die Sitzung nicht im Forge-Modus läuft."""
+        der Souffleur gerade auswerten kann. ``None``, wenn die Sitzung nicht im Forge-Modus läuft.
+        ``mit_segmenten=False`` für den Status: dann wird die Sitzung nicht kopiert."""
         with self._lock:
             if self._forge is None:
                 return None
             return {
                 "speicher": self._forge,
-                "segmente": [dict(s) for s in self._segmente],
+                "segmente": [dict(s) for s in self._segmente] if mit_segmenten else [],
                 "ki": self._forge_ki if self._forge_ki is not None else self.ki,
                 **self._forge_status(self._ki_zustand()),
             }
@@ -421,7 +422,7 @@ class Souffleur:
             segmente = list(self._segmente)
         if forge is None or not bereit or not forge.zieht_nach():
             return
-        fertig = forge.ausgewertet()
+        fertig = forge.vergeben()
         offen = [s for s in segmente if int(s["id"]) not in fertig and int(s["id"]) not in wartend]
         n = max(1, self.konfig.fenster_max_segmente)
         for gruppe in (offen[i : i + n] for i in range(0, len(offen), n)):
@@ -445,20 +446,19 @@ class Souffleur:
                 timeout_s=self.konfig.ki_timeout_s,
             )
             ids = [int(s["id"]) for s in gruppe]
-            forge.melde_fenster(True)
+            forge.beginne_fenster(ids)
             try:
                 antwort = ki.antworte(auftrag)
                 zahlen = forge.uebernehme(antwort.daten.get("wuensche"), {int(s["id"]): s for s in gruppe})
             except KiFehler as exc:
-                forge.melde_fenster(False)
+                forge.beende_fenster(ids, ausgewertet=False)
                 self._log(f"Souffleur: {exc}")
                 self._diagnose({"spur": SPUR_FORGE_NACHHOLEN, "segment_ids": ids, "fehler": True})
                 return  # nicht ausgewertet: Die Segmente gehören zur Strecke der nächsten Analyse.
             except Exception as exc:  # noqa: BLE001 - ein fehlerhaftes Feld kostet nur diese Wünsche
                 zahlen = {"fehlerhaft": 1}
                 self._log(tr("Souffleur: Wünsche dieses Fensters verworfen ({art})", art=type(exc).__name__))
-            forge.markiere(ids)
-            forge.melde_fenster(False, time.time())
+            forge.beende_fenster(ids, ausgewertet=True, zeit=time.time())
             self._diagnose({"spur": SPUR_FORGE_NACHHOLEN, "segment_ids": ids, "wuensche": zahlen})
 
     def setze_aktiv(self, aktiv: bool) -> None:
@@ -674,12 +674,14 @@ class Souffleur:
             timeout_s=self.konfig.ki_timeout_s,
         )
         if forge is not None:
-            forge.melde_fenster(True)
+            # Ab jetzt gehören diese Segmente nicht mehr zur Strecke einer Analyse, die währenddessen
+            # beginnt; ihr Ergebnis wird übernommen, sobald es da ist - gleich in welchem Zustand.
+            forge.beginne_fenster(forge_je_id)
         try:
             antwort = self.ki.antworte(auftrag)
         except KiFehler as exc:
             if forge is not None:
-                forge.melde_fenster(False)  # nicht ausgewertet: Strecke der nächsten Analyse
+                forge.beende_fenster(forge_je_id, ausgewertet=False)  # wieder unmarkiert
             with self._lock:
                 self._ki_aufrufe += 1
                 self._ki_fehler += 1
@@ -711,8 +713,7 @@ class Souffleur:
             except Exception as exc:  # noqa: BLE001 - die Wünsche dürfen das Fenster nie kosten
                 wunsch_zahlen = {"fehlerhaft": 1}
                 self._log(tr("Souffleur: Wünsche dieses Fensters verworfen ({art})", art=type(exc).__name__))
-            forge.markiere(forge_je_id)
-            forge.melde_fenster(False, time.time())
+            forge.beende_fenster(forge_je_id, ausgewertet=True, zeit=time.time())
         fund_je_id = {f["id"]: (f, fundstellen[i]) for i, f in enumerate(fmit)}
         bild_je_id = {b.id: b for b in bilder}
         neue: list[mk.Markierung] = []

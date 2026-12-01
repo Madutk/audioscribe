@@ -13,6 +13,7 @@ let gezeigt = null;        // Fassung des Pakets, die gerade in der Zeile steht 
 let schaltet = false;      // der Schalter wartet auf den Server
 let arbeitet = false;      // ein Knopf der Zeile wartet auf den Server
 let stopScharf = null;     // Timer der Rueckfrage „Wirklich stoppen?“
+let einlesenScharf = null; // Timer der Rueckfrage „Wirklich neu einlesen?“ (nur ausgekoppelt)
 let listeBild = '';        // zuletzt gezeichnete Liste (nur bei Aenderung neu zeichnen)
 const basisname = (pfad) => String(pfad || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
 
@@ -147,13 +148,18 @@ function zeichneZeile() {
   knopf.title = vorschau ? tr('Das gezeigte Paket an Forge übergeben')
     : tr('Aus dem seit dem letzten Build Gesagten die Wünsche lesen – es wird noch nichts gebaut');
 
-  // Zweite, kleinere Zeile: fehlendes Bestandsbild oder unbestaetigte Startbefehle, mit dem Knopf dazu.
+  // Zweite, kleinere Zeile: Einlesen, fehlendes Bestandsbild oder unbestaetigte Startbefehle, mit dem
+  // Knopf dazu. Ist der Hinweis selbst der Haupttext (bereit, nichts zu berichten), steht er hier erklaert.
   const hinweis = bereit && HINWEIS[st.art] ? st.art : f.hinweis;
   $('sfForgeHinweis').hidden = !hinweis;
-  $('sfForgeHinweisText').textContent = hinweis ? HINWEIS[hinweis] : '';
+  $('sfForgeHinweisText').textContent = !hinweis ? ''
+    : einlesenScharf && hinweis === 'kein_bestandsbild' ? EINLESEN_FRAGE
+      : hinweis === 'einlesen' ? tr('liest Projekt ein … {dauer}', { dauer: dauer(f.hinweis_seit, f.jetzt) })
+        : HINWEIS[hinweis];
   $('sfForgeFenster').hidden = hinweis !== 'unbestaetigt';
   $('sfForgeEinlesen').hidden = hinweis !== 'kein_bestandsbild';
   $('sfForgeEinlesen').disabled = arbeitet;
+  if (hinweis !== 'kein_bestandsbild') entschaerfeEinlesen();
 
   // In bereit: warum die letzte Analyse scheiterte. In der Vorschau: warum „Run“ abgelehnt wurde.
   $('sfForgeErr').textContent = vorschau ? (f.grund || '') : (bereit && st.grund) || '';
@@ -180,7 +186,8 @@ function zeichneZeile() {
     liste.innerHTML = '';
   }
 
-  const e = bereit && st.art === 'bereit' ? st.ergebnis : null;
+  // In bereit gehen Ergebnis und Grund nie verloren - auch wenn daneben ein Hinweis ansteht.
+  const e = bereit ? st.ergebnis : null;
   const box = $('sfForgeErgebnis');
   box.hidden = !e;
   if (e) {
@@ -189,6 +196,19 @@ function zeichneZeile() {
     box.innerHTML = `<span class="tag forge" translate="no">Forge</span> <b>${esc(ENDE[e.zustand] || e.zustand || '')}</b> · ${esc(dateien)}`
       + (antwort ? ` · <span class="antwort">${esc(antwort)}</span>` : '');
   }
+}
+
+// Derselbe Wortlaut wie im Forge-Fenster (forge.js).
+const EINLESEN_FRAGE = tr('Projekt neu einlesen? Zusammenfassung, Startbefehle und Bestandsbild werden ersetzt; danach bestätigst du die Startbefehle neu.');
+/** Liegt die Souffleur-Karte gerade im ausgekoppelten Fenster? Dort gibt es keinen Dialog der Seite. */
+const istAusgekoppelt = () => { const z = $('souffleurForge'); return !!z && z.ownerDocument !== document; };
+
+function entschaerfeEinlesen() {
+  if (einlesenScharf) { clearTimeout(einlesenScharf); einlesenScharf = null; }
+  const knopf = $('sfForgeEinlesen');
+  if (!knopf) return;
+  knopf.classList.remove('scharf');
+  knopf.textContent = tr('Neu einlesen');
 }
 
 function entschaerfe() {
@@ -237,9 +257,23 @@ if ($('souffleurForge')) {
     const fenster = window.open('/forge#startbefehle', 'audioscribe-forge', 'popup,width=1320,height=900');
     if (fenster) fenster.focus();
   };
-  // Kriterium 36: „Neu einlesen“ ruft die vorhandene Route; von selbst wird nicht eingelesen.
+  // Kriterium 36: „Neu einlesen“ ruft die vorhandene Route; von selbst wird nicht eingelesen. Das
+  // Einlesen kostet - der Knopf fragt deshalb nach, mit demselben Wortlaut wie im Forge-Fenster. Im
+  // ausgekoppelten Fenster gibt es keinen Dialog: dort zweistufig wie „Stop“ (die Frage steht in der Zeile).
   $('sfForgeEinlesen').onclick = async () => {
     $('sfForgeErr').textContent = '';
+    if (istAusgekoppelt()) {
+      if (!einlesenScharf) {
+        $('sfForgeEinlesen').textContent = tr('Wirklich neu einlesen?');
+        $('sfForgeEinlesen').classList.add('scharf');
+        einlesenScharf = setTimeout(() => { entschaerfeEinlesen(); zeichneZeile(); }, 6000);
+        zeichneZeile();
+        return;
+      }
+      entschaerfeEinlesen();
+    } else if (!(await askConfirm({ title: tr('Neu einlesen'), text: EINLESEN_FRAGE, ok: tr('Neu einlesen') }))) {
+      return;
+    }
     try { await post('/api/forge/einlesen', {}); } catch (err) { $('sfForgeErr').textContent = err.message; }
   };
   $('sfForgeZurueck').onclick = () => tu('/api/forge/build/zurueck');

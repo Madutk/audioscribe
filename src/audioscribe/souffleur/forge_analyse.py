@@ -78,7 +78,13 @@ def baue_prompt(strecke: list[dict], *, bestandsbild: str, wuensche: list[dict])
     als ``[W<n>] <Satz>`` - jeder Satz einzeilig."""
     t = _TEXTE["en" if sprache() == "en" else "de"]
     teile = [t["strecke"], ""]
-    teile += [prompt_modul._zeile({**s, "text": einzeilig(s.get("text") or "")}, t["unbekannt"]) for s in strecke]
+    # Jede Zeile der Strecke ist einzeilig - Sprechername und Text: Nichts daraus beginnt eine neue Zeile.
+    teile += [
+        prompt_modul._zeile(
+            {**s, "speaker": einzeilig(s.get("speaker") or ""), "text": einzeilig(s.get("text") or "")}, t["unbekannt"]
+        )
+        for s in strecke
+    ]
     teile += ["", t["bestandsbild"], "", bestandsbild.strip() or t["kein_bestandsbild"]]
     teile += ["", t["wuensche"], ""]
     teile += [f"[{w['id']}] {einzeilig(w['satz'])}" for w in wuensche] or [t["keine_wuensche"]]
