@@ -3053,3 +3053,67 @@ def test_status_kopiert_nicht_die_ganze_sitzung(welt):
     assert aufrufe == [False]
     welt.vorschau()
     assert True in aufrufe  # nur „Build“ braucht die Segmente
+
+
+# =============================================================================================
+# Nachtrag 6: Aufbau der Live-Ansicht (Störung aus Nachtrag 5 - ein überzähliges </div>)
+# =============================================================================================
+
+
+def _live_ansicht(html: str) -> tuple[list[tuple[str, str]], dict[str, list[str]]]:
+    """Mit dem HTML-Parser gelesen: die direkten Kinder von ``#tabLive`` (Tag, Klasse) und je
+    Element mit ``id`` die Klassen seiner Vorfahren. Ein überzähliges Ende-Tag schließt seinen
+    Behälter zu früh - was danach kommt, hängt dann eine Ebene höher."""
+    from html.parser import HTMLParser
+
+    leer = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+    class Leser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.stapel: list[dict] = []
+            self.kinder: list[tuple[str, str]] = []
+            self.vorfahren: dict[str, list[str]] = {}
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if self.stapel and self.stapel[-1].get("id") == "tabLive":
+                self.kinder.append((tag, a.get("class") or ""))
+            if a.get("id"):
+                self.vorfahren[a["id"]] = [x.get("class") or "" for x in self.stapel]
+            if tag not in leer:
+                self.stapel.append({"tag": tag, "id": a.get("id"), "class": a.get("class")})
+
+        def handle_startendtag(self, tag, attrs):
+            a = dict(attrs)
+            if a.get("id"):
+                self.vorfahren[a["id"]] = [x.get("class") or "" for x in self.stapel]
+
+        def handle_endtag(self, tag):
+            for i in range(len(self.stapel) - 1, -1, -1):
+                if self.stapel[i]["tag"] == tag:
+                    del self.stapel[i:]
+                    break
+
+    leser = Leser()
+    leser.feed(html)
+    return leser.kinder, leser.vorfahren
+
+
+def test_live_ansicht_hat_drei_spalten_und_die_einstellungen_stehen_links():
+    """Stand ``316c26e``: ``#tabLive`` hat genau drei direkte Kinder - ``.live-side`` (Start, Sitzung,
+    Bildquelle, Audio, Optionen), ``.live-main`` (Transkript) und ``.live-aside`` (Souffleur)."""
+    kinder, vorfahren = _live_ansicht(_text("index.html"))
+    assert kinder == [("div", "live-side"), ("div", "live-main"), ("div", "live-aside")]
+    links = {
+        "liveStart": "Start",
+        "liveSessionCard": "Sitzung",
+        "liveRefresh": "Bildquelle",
+        "liveMic": "Audio",
+        "livePartials": "Optionen",
+    }
+    for kennung, karte in links.items():
+        assert "live-side" in vorfahren[kennung], f"{karte} ({kennung}) liegt nicht in der linken Spalte"
+    assert "live-main" in vorfahren["liveText"] and "live-side" not in vorfahren["liveText"]
+    assert "live-aside" in vorfahren["souffleur"] and "live-side" not in vorfahren["souffleur"]
+    assert "live-aside" in vorfahren["souffleurForgeOn"]  # der Schalter „Forge“ sitzt in der Souffleur-Karte
