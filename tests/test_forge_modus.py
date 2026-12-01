@@ -1946,18 +1946,43 @@ def test_bc_z20_zeile_zwischen_fehlerzeile_und_scrollflaeche_auch_ausgekoppelt()
 
 def test_z20_schalter_zeile_und_verdrahtung():
     html = _text("index.html")
-    karte = html[html.index('id="liveSessionCard"') :]
-    karte = karte[: karte.index('<div class="card">')]
-    assert 'id="liveForge"' in karte and 'id="liveForgeProjekt"' in karte and 'id="liveForgeErr"' in karte
-    feld = karte[karte.index('id="liveForgeBox"') - 40 : karte.index('id="liveForgeBox"') + 60]
-    assert 'data-ohne="cloud-compliant"' in feld  # in cloud-compliant gibt es den Schalter nicht
+    # Nachtrag 5: Der Schalter steht in der Souffleur-Karte neben „Mitdenken“, nicht in der Sitzungsvorbereitung.
+    sitzung = html[html.index('id="liveSessionCard"') :]
+    sitzung = sitzung[: sitzung.index('<div class="card">')]
+    assert "Forge" not in sitzung and "liveForge" not in html
+    karte = html[html.index('<div class="card souffleur" id="souffleur">') : html.index('id="souffleurBody"')]
+    werkzeuge = karte[karte.index('<div class="souffleur-tools">') : karte.index('id="souffleurErr"')]
+    schalter = werkzeuge[werkzeuge.index('<label class="sf-mitdenken" id="souffleurForgeWahl"') :]
+    schalter = schalter[: schalter.index("</label>")]
+    assert (
+        'data-ohne="cloud-compliant"' in schalter and '<input type="checkbox" id="souffleurForgeOn" />Forge' in schalter
+    )
+    assert 'title="Forge-Modus: „Build“ in der Zeile darunter' in schalter  # der Erklärtext ist der Tooltip
+    assert werkzeuge.index('id="souffleurMitdenkenWahl"') < werkzeuge.index('id="souffleurForgeWahl"')  # dieselbe Reihe
+    assert (
+        karte.index('id="souffleurForgeWahl"') < karte.index('id="souffleurErr"') < karte.index('id="souffleurForge"')
+    )
+    css = _text("style.css") + _text("css/shell.css")
+    for regel in __import__("re").findall(r"([^{}]*)\{([^{}]*)\}", css):
+        if "body.pip" in regel[0] and "display: none" in regel[1]:
+            assert not any(x in regel[0] for x in ("souffleurForge", "sf-mitdenken", "souffleur-tools")), regel[0]
+    assert "forge-schalter" not in css
     js = _text("js/forge-modus.js")
     assert (
         "pickFolder(" in js and "import { askConfirm, pickFolder } from './dialoge.js'" in js
     )  # derselbe Ordnerdialog
     assert "if (!ordner) return;" in js  # Abbruch lässt den Schalter aus
     assert "err.data.frage === 'loesen'" in js and "askConfirm(" in js and "loesen: true" in js  # erst nach Ja
-    assert "$('liveForgeErr').textContent = err.message" in js  # der Grund steht daneben
+    # Ablehnung oder Abbruch: Der Grund steht in der Fehlerzeile der Karte - auch bei ausgeschaltetem Forge-Modus.
+    assert (
+        "const melde = (text) => { $('souffleurErr').textContent = text || ''; };" in js and "melde(err.message);" in js
+    )
+    assert "$('souffleurForgeOn').addEventListener('change', schalte);" in js
+    assert "schalter.disabled = schaltet || !!(an && stand.gesperrt);" in js  # gesperrt in einer Sitzung im Forge-Modus
+    # Ausgekoppelt: Der Ausweichdialog gehört zum Hauptfenster - die Karte sagt es; die Rückfrage ist zweistufig.
+    assert "if (istAusgekoppelt() && !(S.kontext && S.kontext.dialog_nativ))" in js
+    assert "tr('Ordner im Hauptfenster wählen – der Ordnerdialog ist dort offen.')" in js
+    assert "wechsel = { ordner, bis: Date.now() + 15000 };" in js and "projekt: ordner, loesen: true" in js
     for route in ("/api/forge/modus", "/api/forge/wunsch", "/api/forge/build/analyse", "/api/forge/build/run"):
         assert route in js, route
     assert "/api/forge/build/zurueck" in js and "/api/forge/build/streichen" in js and "/api/forge/stop" in js

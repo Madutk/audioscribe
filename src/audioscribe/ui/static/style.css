@@ -671,13 +671,7 @@ body.pip .pip-bar { display: flex; align-items: center; gap: var(--s2); margin: 
 }
 
 
-/* Forge-Modus (REQ-18): Schalter in der Sitzungsvorbereitung, feste Zeile in der Souffleur-Karte, „an Forge“ an der Zeile */
-.forge-schalter-zeile { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
-.forge-schalter-zeile .switch { font-size: 13px; font-weight: 500; color: var(--fg); }
-.forge-schalter-zeile .switch input { flex: none; }
-.forge-schalter-zeile .switch { flex: none; gap: 8px; }
-.forge-schalter-projekt { font: 12px/1.4 var(--mono); color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.forge-schalter .err:empty { display: none; }
+/* Forge-Modus (REQ-18): feste Zeile in der Souffleur-Karte (der Schalter steht neben „Mitdenken“), „an Forge“ an der Zeile */
 .tag.forge { display: inline-flex; align-items: center; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: var(--radius-pill);
              background: var(--accent-soft); color: var(--accent-hover); flex: none; }
 .sf-forge { flex: none; margin: 0 0 var(--s3); padding: var(--s2) var(--s3); border: 1px solid var(--border); border-radius: var(--radius-sm);

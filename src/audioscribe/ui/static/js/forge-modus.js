@@ -1,4 +1,4 @@
-// Forge-Modus (REQ-18, zweite Fassung): Schalter in der Sitzungsvorbereitung, die feste Zeile in der
+// Forge-Modus (REQ-18, zweite Fassung): Schalter in der Souffleur-Karte (neben „Mitdenken“), die feste Zeile in der
 // Souffleur-Karte (Statustext, „Build“ = Analyse, Vorschau, „Run“, Ergebnis) und der Knopf „an Forge“
 // an der Transkript-Zeile.
 // Der Stand kommt mit dem Live-Poll (s.forge_modus); die Aktionen gehen an /api/forge/… Die Zeile
@@ -11,6 +11,7 @@ import { askConfirm, pickFolder } from './dialoge.js';
 let stand = null;          // letzter Block aus dem Live-Poll
 let gezeigt = null;        // Fassung des Pakets, die gerade in der Zeile steht - nur sie wird gebaut
 let schaltet = false;      // der Schalter wartet auf den Server
+let wechsel = null;        // ausgekoppelt: Projektwechsel wartet auf den zweiten Schritt {ordner, bis}
 let arbeitet = false;      // ein Knopf der Zeile wartet auf den Server
 let stopScharf = null;     // Timer der Rueckfrage „Wirklich stoppen?“
 let einlesenScharf = null; // Timer der Rueckfrage „Wirklich neu einlesen?“ (nur ausgekoppelt)
@@ -23,29 +24,45 @@ export const forgeAn = () => !!(stand && stand.an);
 // --- Schalter in der Sitzungsvorbereitung ---------------------------------------------------
 
 function zeichneSchalter() {
-  const box = $('liveForgeBox');
-  if (!box) return;
+  const schalter = $('souffleurForgeOn');
+  if (!schalter) return;
   const an = forgeAn();
-  if (!schaltet) $('liveForge').checked = an;
+  if (!schaltet) schalter.checked = an;
   // In einer Sitzung im Forge-Modus bleibt das Projekt, wie es ist (Kriterium 3).
-  $('liveForge').disabled = schaltet || !!(an && stand.gesperrt);
-  $('liveForgeProjekt').textContent = an ? stand.projekt : '';
-  $('liveForgeProjekt').title = an ? stand.ordner || '' : '';
+  schalter.disabled = schaltet || !!(an && stand.gesperrt);
 }
 
+/** Meldung des Schalters: in der Fehlerzeile der Karte - sichtbar auch bei ausgeschaltetem Forge-Modus. */
+const melde = (text) => { $('souffleurErr').textContent = text || ''; };
+
 async function schalte() {
-  const an = $('liveForge').checked;
-  $('liveForgeErr').textContent = '';
+  const an = $('souffleurForgeOn').checked;
+  melde('');
   schaltet = true;
-  $('liveForge').disabled = true;
+  $('souffleurForgeOn').disabled = true;
   try {
     if (!an) {
+      wechsel = null;
       uebernimm((await post('/api/forge/modus', { an: false })).forge_modus);
       return;
     }
+    // Ausgekoppelt, zweiter Schritt der Rueckfrage: derselbe Ordner, jetzt mit Zustimmung.
+    if (wechsel && Date.now() < wechsel.bis) {
+      const ordner = wechsel.ordner;
+      wechsel = null;
+      uebernimm((await post('/api/forge/modus', { an: true, projekt: ordner, loesen: true })).forge_modus);
+      return;
+    }
+    wechsel = null;
     // Start: das zuletzt gewaehlte Projekt, sonst der Benutzerordner.
     const start = (stand && stand.ordner) || (S.kontext && S.kontext.neu && S.kontext.neu.speicherort) || '';
+    // Den Dialog des Betriebssystems oeffnet der Server - er geht auch aus dem ausgekoppelten Fenster auf.
+    // Der eingebaute Ausweichdialog gehoert zum Hauptfenster: Ausgekoppelt sagt die Karte, wo er offen ist.
+    if (istAusgekoppelt() && !(S.kontext && S.kontext.dialog_nativ)) {
+      melde(tr('Ordner im Hauptfenster wählen – der Ordnerdialog ist dort offen.'));
+    }
     const ordner = await pickFolder({ title: tr('Code-Projekt für Forge wählen'), start });
+    melde('');
     if (!ordner) return;   // abgebrochen: der Schalter bleibt aus
     let antwort;
     try {
@@ -53,18 +70,20 @@ async function schalte() {
     } catch (err) {
       if (!(err.data && err.data.frage === 'loesen')) throw err;
       // Ein anderes Projekt ist angeheftet: erst nach Ja wird geloest und neu angeheftet (Kriterium 2).
-      const ja = await askConfirm({
-        title: tr('Projekt wechseln'),
-        text: tr('„{alt}“ lösen und „{neu}“ anheften? Das Gespräch in Forge geht dabei verloren; die Projekte bleiben, wie sie sind.',
-          { alt: basisname(err.data.angeheftet), neu: basisname(ordner) }),
-        ok: tr('Lösen und anheften'),
-      });
-      if (!ja) return;
+      const frage = tr('„{alt}“ lösen und „{neu}“ anheften? Das Gespräch in Forge geht dabei verloren; die Projekte bleiben, wie sie sind.',
+        { alt: basisname(err.data.angeheftet), neu: basisname(ordner) });
+      if (istAusgekoppelt()) {
+        // Der Dialog der Oberflaeche gehoert zum Hauptfenster: ausgekoppelt zweistufig, wie „Stop“.
+        wechsel = { ordner, bis: Date.now() + 15000 };
+        melde(frage + ' ' + tr('Zum Bestätigen den Schalter „Forge“ noch einmal einschalten.'));
+        return;
+      }
+      if (!(await askConfirm({ title: tr('Projekt wechseln'), text: frage, ok: tr('Lösen und anheften') }))) return;
       antwort = await post('/api/forge/modus', { an: true, projekt: ordner, loesen: true });
     }
     uebernimm(antwort.forge_modus);
   } catch (err) {
-    $('liveForgeErr').textContent = err.message;   // der Grund steht neben dem Schalter
+    melde(err.message);   // der Grund steht in der Fehlerzeile der Karte; der Schalter bleibt aus
   } finally {
     schaltet = false;
     zeichneSchalter();
@@ -201,7 +220,7 @@ function zeichneZeile() {
 // Derselbe Wortlaut wie im Forge-Fenster (forge.js).
 const EINLESEN_FRAGE = tr('Projekt neu einlesen? Zusammenfassung, Startbefehle und Bestandsbild werden ersetzt; danach bestätigst du die Startbefehle neu.');
 /** Liegt die Souffleur-Karte gerade im ausgekoppelten Fenster? Dort gibt es keinen Dialog der Seite. */
-const istAusgekoppelt = () => { const z = $('souffleurForge'); return !!z && z.ownerDocument !== document; };
+function istAusgekoppelt() { const z = $('souffleurForge'); return !!z && z.ownerDocument !== document; }
 
 function entschaerfeEinlesen() {
   if (einlesenScharf) { clearTimeout(einlesenScharf); einlesenScharf = null; }
@@ -245,7 +264,7 @@ async function tu(pfad, body) {
 }
 
 if ($('souffleurForge')) {
-  $('liveForge').addEventListener('change', schalte);
+  $('souffleurForgeOn').addEventListener('change', schalte);
   $('sfForgeBuild').onclick = () => {
     if (stand && stand.zustand === 'vorschau') tu('/api/forge/build/run', { fassung: gezeigt });
     else tu('/api/forge/build/analyse');

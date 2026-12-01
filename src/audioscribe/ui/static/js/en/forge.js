@@ -134,9 +134,10 @@ export default {
   "liest Projekt ein … {dauer}": "reading project in … {dauer}",
   "wertet aus …": "evaluating …",
   "zieht nicht nach: {grund}": "not following up: {grund}",
-  "Forge-Modus: aus dem Gespräch Änderungswünsche für ein Code-Projekt gewinnen": "Forge mode: derive change requests for a code project from the conversation",
   "Startbefehle ansehen": "Show start commands",
-  "„Build“ in der Souffleur-Karte liest aus dem Gesagten die Änderungswünsche für ein Code-Projekt und zeigt sie, „Run“ übergibt sie an Forge.": "“Build” in the prompter card reads the change requests for a code project from what has been said and shows them, “Run” hands them to Forge.",
   "Zu diesem Projekt gibt es noch kein Bestandsbild – es wurde angeheftet, bevor es das gab. „Neu einlesen“ legt es an; Analyse und Build gehen auch ohne.": "There is no inventory for this project yet – it was pinned before inventories existed. “Read in again” creates it; analysis and build also work without it.",
-  "Wirklich neu einlesen?": "Really read in again?"
+  "Wirklich neu einlesen?": "Really read in again?",
+  "Forge-Modus: „Build“ in der Zeile darunter liest aus dem Gesagten die Änderungswünsche für ein Code-Projekt und zeigt sie, „Run“ übergibt sie an Forge. Einschalten fragt nach dem Ordner des Projekts.": "Forge mode: “Build” in the row below reads the change requests for a code project from what has been said and shows them, “Run” hands them to Forge. Switching on asks for the project folder.",
+  "Ordner im Hauptfenster wählen – der Ordnerdialog ist dort offen.": "Choose the folder in the main window – the folder dialog is open there.",
+  "Zum Bestätigen den Schalter „Forge“ noch einmal einschalten.": "To confirm, switch “Forge” on once more."
 };

@@ -435,15 +435,7 @@
           <button class="icon-btn" type="button" id="liveLeitfadenLeeren" hidden aria-label="Vorbereitung entfernen" title="Vorbereitung entfernen"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
         <datalist id="liveLeitfadenListe"></datalist>
         <p class="hint" id="liveLeitfadenHint">Checkliste für den Souffleur: jeder Punkt beginnt mit „- [ ]“, unter einer Überschrift „Muss …“ ist er Pflicht.</p></div>
-      <!-- Forge-Modus (REQ-18): Einschalten fragt nach dem Ordner des Code-Projekts; gemerkt wird der Schalter nicht -->
-      <div class="field forge-schalter" id="liveForgeBox" data-ohne="cloud-compliant">
-        <div class="forge-schalter-zeile">
-          <label class="switch" title="Forge-Modus: aus dem Gespräch Änderungswünsche für ein Code-Projekt gewinnen"><input type="checkbox" id="liveForge" /><span>Forge</span></label>
-          <span class="forge-schalter-projekt" id="liveForgeProjekt" translate="no"></span>
-        </div>
-        <p class="hint" id="liveForgeHint">„Build“ in der Souffleur-Karte liest aus dem Gesagten die Änderungswünsche für ein Code-Projekt und zeigt sie, „Run“ übergibt sie an Forge.</p>
-        <p class="err" id="liveForgeErr" role="alert"></p>
-      </div>
+    </div>
     </div>
 
     <div class="card">
@@ -604,6 +596,8 @@
         </div>
         <!-- Mitdenker: zweite, langsame Spur (Vorgabe aus) - denkt alle ein bis zwei Minuten über das Gespräch nach -->
         <label class="sf-mitdenken" id="souffleurMitdenkenWahl" title="Die KI denkt alle ein bis zwei Minuten mit: bestätigt Aussagen aus dem Wiki, denkt Ideen weiter, hält Erkenntnisse fest"><input type="checkbox" id="souffleurMitdenkenOn" />Mitdenken</label>
+        <!-- Forge-Modus (REQ-18): Schalter gleich gebaut wie „Mitdenken“; Einschalten fragt nach dem Ordner des Code-Projekts, gemerkt wird er nicht -->
+        <label class="sf-mitdenken" id="souffleurForgeWahl" data-ohne="cloud-compliant" title="Forge-Modus: „Build“ in der Zeile darunter liest aus dem Gesagten die Änderungswünsche für ein Code-Projekt und zeigt sie, „Run“ übergibt sie an Forge. Einschalten fragt nach dem Ordner des Projekts."><input type="checkbox" id="souffleurForgeOn" />Forge</label>
       </div>
       <div class="err" id="souffleurErr"></div>
       <!-- Forge-Modus (REQ-18): feste Zeile ausserhalb der Scrollflaeche - Projekt, Statustext, Knopf des Zustands; nur im Forge-Modus im Bild -->
