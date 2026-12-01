@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<!-- Forge (REQ-17): eigenes Fenster neben der Hauptoberflaeche. Der Server ergaenzt data-theme im <html>-Tag (ui/server.py: inject_theme). -->
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AudioScribe Forge</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232f6be6' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/static/style.css" />
+<link rel="stylesheet" href="/static/css/shell.css" />
+<link rel="stylesheet" href="/static/css/forge.css" />
+<!-- Englische Oberflaeche: erst zeigen, wenn der statische Text uebersetzt ist (js/uebersetzen.js). -->
+<style>html[lang="en"]:not(.uebersetzt) body { visibility: hidden; }</style>
+</head>
+<body class="forge">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3" fill="currentColor"/></symbol>
+  <symbol id="i-square" viewBox="0 0 24 24"><rect width="14" height="14" x="5" y="5" rx="2" fill="currentColor"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></symbol>
+  <symbol id="i-rotate-ccw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+  <symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="brand"><svg class="ic" aria-hidden="true"><use href="#i-wave"/></svg><h1 translate="no">Forge</h1>
+    <span class="badge warn" id="fAttrappe" title="Regelbasierter Ersatz ohne Netz – nur für Tests." hidden>Agent-Attrappe</span></div>
+  <span class="forge-ort" id="fOrt" translate="no"></span>
+  <span class="spacer"></span>
+  <span class="badge" id="fZustand" hidden></span>
+</header>
+<div class="conn" id="connLost" role="status" hidden><svg class="ic" aria-hidden="true"><use href="#i-wifi-off"/></svg>
+  Keine Verbindung zu AudioScribe. Läuft das Programm noch? Die Seite verbindet sich von selbst wieder.</div>
+
+<main class="forge-main">
+  <div class="forge-links">
+    <!-- Anheften: Ordner angeben, einlesen lassen, Startbefehle bestaetigen -->
+    <section class="card" aria-labelledby="fProjektTitel">
+      <div class="card-title"><h2 id="fProjektTitel">Projekt</h2></div>
+
+      <form id="fNeu" hidden>
+        <p class="hint">Hefte einen Ordner mit Code an: ein Git-Repo mit sauberem Stand. Ein Agent liest sich ein und nennt
+          die Startbefehle, die das Projekt dokumentiert. Dabei ändert er nichts.</p>
+        <div class="field"><label for="fProjekt">Projektordner</label>
+          <div class="input-group">
+            <input type="text" id="fProjekt" autocomplete="off" spellcheck="false" placeholder="/Pfad/zum/Projekt" />
+            <!-- Ordnerdialog des Betriebssystems; nur sichtbar, wenn es ihn gibt (js/forge.js) -->
+            <button class="secondary" type="button" id="fProjektWahl" aria-label="Projektordner wählen" hidden><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>Ordner wählen …</button>
+          </div></div>
+        <div class="field"><label for="fWiki">Wiki-Ordner des Projekts (optional, nur lesen)</label>
+          <div class="input-group">
+            <input type="text" id="fWiki" autocomplete="off" spellcheck="false" placeholder="/Pfad/zum/Wiki" />
+            <button class="secondary" type="button" id="fWikiWahl" aria-label="Wiki-Ordner wählen" hidden><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>Ordner wählen …</button>
+          </div></div>
+        <p class="err" id="fMeldung" role="alert"></p>
+        <button type="submit" id="fAnheftenBtn">Anheften und einlesen</button>
+      </form>
+
+      <div id="fLiest" hidden>
+        <p><span class="badge laeuft">Der Agent liest sich ein</span></p>
+        <p class="hint">Er darf nur lesen – keine Datei wird geändert, kein Befehl gestartet.</p>
+        <div class="forge-zeilen" id="fLiestZeilen" translate="no"></div>
+        <button type="button" class="secondary sm" id="fLiestStop"><svg class="ic" aria-hidden="true"><use href="#i-square"/></svg>Abbrechen</button>
+      </div>
+
+      <div id="fDa" hidden>
+        <div class="field"><label for="fZusammenfassung">Worum geht es</label>
+          <textarea id="fZusammenfassung" class="forge-kurz"></textarea></div>
+        <div class="field">
+          <label id="fBefehleTitel">Startbefehle</label>
+          <p class="hint" id="fBefehleLeer" hidden>Das Projekt dokumentiert keinen Startweg. Du kannst Befehle von Hand eintragen.</p>
+          <div id="fBefehle" role="group" aria-labelledby="fBefehleTitel"></div>
+          <button type="button" class="ghost sm" id="fBefehlNeu"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Befehl hinzufügen</button>
+        </div>
+        <p class="hint" id="fHinweis"></p>
+        <div class="row forge-knoepfe">
+          <button type="button" id="fBestaetigen"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>Bestätigen</button>
+          <button type="button" class="secondary" id="fSpeichern" hidden>Änderungen speichern</button>
+          <span class="spacer"></span>
+          <button type="button" class="danger sm" id="fLoesen">Lösen</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Play: einen Startbefehl selbst starten; die Ausgabe sieht nur der Moderator -->
+    <section class="card" id="fPlayKarte" aria-labelledby="fPlayTitel" hidden>
+      <div class="card-title"><h2 id="fPlayTitel">Play</h2>
+        <span class="hint">Du startest den Befehl. Die Ausgabe siehst nur du – der Agent bekommt sie erst, wenn du sie sendest.</span></div>
+      <div class="field"><label for="fWahl">Startbefehl</label>
+        <select id="fWahl"></select></div>
+      <div class="field"><label for="fBefehl">Befehlszeile – läuft im Projektordner</label>
+        <input type="text" id="fBefehl" class="forge-mono" autocomplete="off" spellcheck="false" /></div>
+      <div class="row forge-knoepfe">
+        <button type="button" id="fPlay"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>Play</button>
+        <button type="button" class="secondary" id="fPlayStop" hidden><svg class="ic" aria-hidden="true"><use href="#i-square"/></svg>Stop</button>
+        <a class="forge-adresse" id="fAdresse" target="_blank" rel="noopener" translate="no" hidden></a>
+        <span class="spacer"></span>
+        <span class="badge" id="fPlayStand" hidden></span>
+      </div>
+      <pre class="forge-ausgabe" id="fAusgabe" tabindex="0" aria-label="Ausgabe des Startbefehls" hidden></pre>
+      <button type="button" class="ghost sm" id="fInsGespraech" hidden><svg class="ic" aria-hidden="true"><use href="#i-arrow-right"/></svg>Ins Gespräch</button>
+    </section>
+  </div>
+
+  <!-- Gespraech: Nachrichten an den Agenten, der im Projekt nur Dateien aendert -->
+  <section class="card forge-gespraech" id="fGespraech" aria-labelledby="fGespraechTitel" hidden>
+    <div class="card-title"><h2 id="fGespraechTitel">Gespräch</h2>
+      <span class="hint">Der Agent ändert nur Dateien. Jede Änderung ist ein Commit auf einem eigenen Branch.</span>
+      <span class="spacer"></span>
+      <button type="button" class="ghost sm" id="fNeuesGespraech">Neues Gespräch</button></div>
+    <div class="forge-verlauf" id="fVerlauf" aria-live="polite"></div>
+    <div class="forge-bilder" id="fBilder" hidden>
+      <p class="hint" id="fBilderText"></p>
+      <div class="forge-bildreihe" id="fBildreihe"></div>
+    </div>
+    <div class="field"><label for="fText">Nachricht</label>
+      <textarea id="fText" placeholder="Was soll der Agent ändern oder beurteilen?"></textarea></div>
+    <div class="row forge-knoepfe">
+      <button type="button" id="fRun"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>Run</button>
+      <button type="button" class="secondary" id="fStop" hidden><svg class="ic" aria-hidden="true"><use href="#i-square"/></svg>Stop</button>
+      <span class="hint" id="fRunHinweis"></span>
+    </div>
+  </section>
+</main>
+
+<div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+<script type="module" src="/static/js/forge.js"></script>
+</body>
+</html>

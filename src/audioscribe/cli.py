@@ -8,6 +8,7 @@ Befehle:
   ui      - Browser-Oberflaeche: Ein-/Ausgangsordner waehlen, alle Medien darin transkribieren
   analyze - KI-Analyse eines Ergebnisordners per Claude-Agent (Kontext + Skills, PRD §16)
   ingest  - Rohquelle per Claude-Agent ins LLM-Wiki einarbeiten (Schema: CLAUDE.md des Wikis)
+  forge-agent - ein Lauf des Forge-Agenten in einem angehefteten Code-Projekt (REQ-17; startet die Oberflaeche)
   prozessbild - prozessbild.png/.svg aus prozessbild.mmd neu erzeugen (FR-35)
   bpmn    - BPMN-Modell mit Lanes aus bpmn-modell.json erzeugen/pruefen (FR-36)
   live    - Live-Transkription: Monitor + System-Audio + Mikrofon mitschneiden (PRD §17; Windows, macOS)
@@ -437,6 +438,11 @@ def main(argv: list[str] | None = None) -> int:
     ing.add_argument("--nachricht", metavar="TEXT", help="Folgenachricht in die vorhandene Sitzung")
     ing.add_argument("--fragen", action="store_true", help="Rückfragen des Agenten über stdin beantworten")
 
+    sub.add_parser(
+        "forge-agent",
+        help="ein Lauf des Forge-Agenten (REQ-17); Auftrag als JSON-Zeile auf stdin - startet die Oberfläche",
+    )
+
     pb = sub.add_parser(
         "prozessbild",
         help="prozessbild.png/.svg neu aus prozessbild.mmd erzeugen (z. B. nach Handkorrektur)",
@@ -677,6 +683,16 @@ def main(argv: list[str] | None = None) -> int:
         from audioscribe.agent.kommando import analyze
 
         return analyze(args, _resolve_out_dir)
+
+    if args.command == "forge-agent":
+        from audioscribe import variante
+
+        if variante.aktiv():
+            print(variante.HINWEIS_ANALYSE, file=sys.stderr)
+            return 2
+        from audioscribe.agent.forge import forge_agent
+
+        return forge_agent()
 
     if args.command == "ingest":
         from audioscribe import variante

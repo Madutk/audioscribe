@@ -7,5 +7,6 @@ import moduleB from './module-b.js';
 import leitfaden from './leitfaden.js';
 import einarbeitung from './einarbeitung.js';
 import auswertung from './auswertung.js';
+import forge from './forge.js';
 
-export default { ...allgemein, ...seite, ...moduleA, ...moduleB, ...leitfaden, ...einarbeitung, ...auswertung };
+export default { ...allgemein, ...seite, ...moduleA, ...moduleB, ...leitfaden, ...einarbeitung, ...auswertung, ...forge };
