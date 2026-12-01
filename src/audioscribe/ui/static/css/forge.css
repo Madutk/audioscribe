@@ -13,6 +13,7 @@ body.forge { min-height: 100vh; }
 .forge-knoepfe { flex-wrap: wrap; margin-top: var(--s3); }
 .forge-mono, .forge input.forge-mono { font: 13px/1.5 var(--mono); }
 textarea.forge-kurz { min-height: 76px; }
+.forge .field .input-group { margin-bottom: 0; }
 
 /* Startbefehle: Befehlszeile, Adresse, Fundstelle, Streichen */
 .forge-befehl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px var(--s2); align-items: center;

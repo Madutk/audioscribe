@@ -75,5 +75,8 @@ export default {
   "Neues Gespräch": "New conversation",
   "Nachricht": "Message",
   "Was soll der Agent ändern oder beurteilen?": "What should the agent change or assess?",
-  "Run": "Run"
+  "Run": "Run",
+  "Projektordner wählen": "Choose project folder",
+  "Wiki-Ordner wählen": "Choose wiki folder",
+  "Der Ordnerdialog lässt sich hier nicht öffnen – bitte den Pfad eintippen.": "The folder dialog cannot be opened here – please type the path."
 };

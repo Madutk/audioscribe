@@ -140,6 +140,38 @@ function zeichneAnheften() {
   zeichneHinweis();
 }
 
+/** „Ordner wählen …“ neben einem Pfadfeld: der Ordnerdialog des Betriebssystems (unter macOS der
+ *  Finder), derselbe Weg wie in der Hauptoberfläche (dialoge.js: POST /api/dialog/ordner). Start ist
+ *  der Pfad, der schon im Feld steht. Den eingebauten Blätter-Dialog gibt es in diesem Fenster nicht:
+ *  Ohne Dialog des Betriebssystems bleiben die Knöpfe verborgen, und der Pfad wird eingetippt. */
+async function ordnerWaehlen(feld, titel) {
+  let antwort;
+  try {
+    antwort = await post('/api/dialog/ordner', { start: $(feld).value.trim(), titel });
+  } catch (err) {
+    toast(err.message, 'fehler');   // etwa: es ist schon ein Ordner-Dialog offen
+    return;
+  }
+  if (!antwort.verfuegbar) {
+    zeigeOrdnerKnoepfe(false);
+    toast(tr('Der Ordnerdialog lässt sich hier nicht öffnen – bitte den Pfad eintippen.'), 'fehler');
+    return;
+  }
+  if (antwort.pfad) {
+    $(feld).value = antwort.pfad;
+    $('fMeldung').textContent = '';
+  }
+}
+
+function zeigeOrdnerKnoepfe(an) {
+  $('fProjektWahl').hidden = !an;
+  $('fWikiWahl').hidden = !an;
+}
+$('fProjektWahl').onclick = () => ordnerWaehlen('fProjekt', tr('Projektordner wählen'));
+$('fWikiWahl').onclick = () => ordnerWaehlen('fWiki', tr('Wiki-Ordner wählen'));
+// Gibt es auf diesem Rechner einen Ordnerdialog? Das sagt der Server wie der Hauptoberfläche.
+api('/api/kontext').then((k) => zeigeOrdnerKnoepfe(!!(k && k.dialog_nativ))).catch(() => {});
+
 $('fNeu').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   $('fAnheftenBtn').disabled = true;

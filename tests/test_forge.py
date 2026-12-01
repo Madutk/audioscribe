@@ -2170,3 +2170,71 @@ def test_n3_17b_kein_erledigt_ohne_commit_kennung(umg, monkeypatch):
     assert "Kennung" in n["grund"] and "NICHT zurückgesetzt" in n["grund"] and "rev-parse kaputt" in n["grund"]
     assert git(p, "rev-parse", "HEAD~1") == c0  # der Commit ist da - und der Grund sagt es
     assert not [x for x in forge.status()["nachrichten"] if x["zustand"] == fg.ERLEDIGT]
+
+
+# =============================================================================================
+# Nachtrag 4 zu WP-17 (Punkt 18): Ordnerauswahl im Forge-Fenster
+# =============================================================================================
+
+_STATISCH = Path(fg.__file__).parent / "static"
+
+
+def test_n4_18a_fenster_hat_beide_ordner_knoepfe():
+    import re
+
+    html = (_STATISCH / "forge.html").read_text(encoding="utf-8")
+    en = json.loads(
+        (_STATISCH / "js" / "en" / "forge.js").read_text(encoding="utf-8")[len("export default ") :].rstrip()[:-1]
+    )
+    seite = (_STATISCH / "js" / "en" / "seite.js").read_text(encoding="utf-8")
+    formular = html[html.index('<form id="fNeu"') : html.index("</form>")]  # nur solange nichts angeheftet ist
+    for knopf, feld, beschriftung in (
+        ("fProjektWahl", "fProjekt", "Projektordner wählen"),
+        ("fWikiWahl", "fWiki", "Wiki-Ordner wählen"),
+    ):
+        treffer = re.search(rf'<button[^>]*id="{knopf}"[^>]*>(.*?)</button>', formular, re.S)
+        assert treffer, knopf
+        marke = treffer.group(0)
+        assert 'type="button"' in marke and f'aria-label="{beschriftung}"' in marke and " hidden>" in marke
+        assert re.sub(r"<svg.*?</svg>", "", treffer.group(1), flags=re.S).strip() == "Ordner wählen …"
+        assert beschriftung in en and '"Ordner wählen …"' in seite
+        # Knopf und Feld stehen in derselben Gruppe, das Feld bleibt ein Textfeld zum Eintippen.
+        gruppe = formular[formular.rindex('<div class="input-group">', 0, formular.index(f'id="{knopf}"')) :]
+        assert f'<input type="text" id="{feld}"' in gruppe[: gruppe.index(f'id="{knopf}"')]
+    assert 'id="i-folder"' in html
+
+
+def test_n4_18b_knoepfe_rufen_den_ordner_weg_und_fuellen_das_feld():
+    import re
+
+    js = (_STATISCH / "js" / "forge.js").read_text(encoding="utf-8")
+    funktion = js[js.index("async function ordnerWaehlen(feld, titel)") : js.index("function zeigeOrdnerKnoepfe")]
+    # derselbe Weg wie dialoge.js: Systemdialog des Servers, Start ist der Inhalt des Feldes
+    assert re.search(
+        r"post\('/api/dialog/ordner',\s*\{\s*start:\s*\$\(feld\)\.value\.trim\(\),\s*titel\s*\}\)", funktion
+    )
+    assert re.search(r"if \(antwort\.pfad\) \{\s*\$\(feld\)\.value = antwort\.pfad;", funktion)
+    assert "antwort.verfuegbar" in funktion
+    assert re.search(
+        r"\$\('fProjektWahl'\)\.onclick = \(\) => ordnerWaehlen\('fProjekt', tr\('Projektordner wählen'\)\);", js
+    )
+    assert re.search(r"\$\('fWikiWahl'\)\.onclick = \(\) => ordnerWaehlen\('fWiki', tr\('Wiki-Ordner wählen'\)\);", js)
+    # sichtbar nur, wenn der Server einen Ordnerdialog des Betriebssystems meldet
+    assert re.search(r"api\('/api/kontext'\)\.then\(\(k\) => zeigeOrdnerKnoepfe\(!!\(k && k\.dialog_nativ\)\)\)", js)
+    haupt = (_STATISCH / "js" / "dialoge.js").read_text(encoding="utf-8")
+    assert "post('/api/dialog/ordner', { start, titel: title })" in haupt  # der Bestand nimmt dieselbe Route
+
+
+def test_n4_18_route_des_ordnerdialogs_bleibt_wie_sie_ist(client, monkeypatch):
+    """Das Fenster ruft die vorhandene Route; ihr Vertrag: Start und Titel hinein, Pfad heraus."""
+    from audioscribe.ui import dialog_nativ
+
+    gerufen: list[tuple] = []
+    monkeypatch.setattr(dialog_nativ, "verfuegbar", lambda: True)
+    monkeypatch.setattr(
+        dialog_nativ, "waehle_ordner", lambda start, titel: gerufen.append((start, titel)) or Path("/x/y")
+    )
+    r = client.post("/api/dialog/ordner", json={"start": "", "titel": "Projektordner wählen"})
+    assert r.status_code == 200 and r.json() == {"pfad": str(Path("/x/y")), "verfuegbar": True}
+    assert gerufen == [(None, "Projektordner wählen")]
+    assert client.get("/api/kontext").json()["dialog_nativ"] is True

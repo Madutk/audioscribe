@@ -15,6 +15,7 @@
 <body class="forge">
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-wave" viewBox="0 0 24 24"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3" fill="currentColor"/></symbol>
   <symbol id="i-square" viewBox="0 0 24 24"><rect width="14" height="14" x="5" y="5" rx="2" fill="currentColor"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
@@ -47,9 +48,16 @@
         <p class="hint">Hefte einen Ordner mit Code an: ein Git-Repo mit sauberem Stand. Ein Agent liest sich ein und nennt
           die Startbefehle, die das Projekt dokumentiert. Dabei ändert er nichts.</p>
         <div class="field"><label for="fProjekt">Projektordner</label>
-          <input type="text" id="fProjekt" autocomplete="off" spellcheck="false" placeholder="/Pfad/zum/Projekt" /></div>
+          <div class="input-group">
+            <input type="text" id="fProjekt" autocomplete="off" spellcheck="false" placeholder="/Pfad/zum/Projekt" />
+            <!-- Ordnerdialog des Betriebssystems; nur sichtbar, wenn es ihn gibt (js/forge.js) -->
+            <button class="secondary" type="button" id="fProjektWahl" aria-label="Projektordner wählen" hidden><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>Ordner wählen …</button>
+          </div></div>
         <div class="field"><label for="fWiki">Wiki-Ordner des Projekts (optional, nur lesen)</label>
-          <input type="text" id="fWiki" autocomplete="off" spellcheck="false" placeholder="/Pfad/zum/Wiki" /></div>
+          <div class="input-group">
+            <input type="text" id="fWiki" autocomplete="off" spellcheck="false" placeholder="/Pfad/zum/Wiki" />
+            <button class="secondary" type="button" id="fWikiWahl" aria-label="Wiki-Ordner wählen" hidden><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>Ordner wählen …</button>
+          </div></div>
         <p class="err" id="fMeldung" role="alert"></p>
         <button type="submit" id="fAnheftenBtn">Anheften und einlesen</button>
       </form>
