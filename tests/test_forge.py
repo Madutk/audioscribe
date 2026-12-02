@@ -3613,3 +3613,183 @@ def test_poc_bv_auftrag_verlangt_den_startweg_immer(tmp_path, sprache):
     assert "Hast du etwas Startbares gebaut" not in text  # der alte, nur bedingte Wortlaut
     lesen = agent_forge.system_zusatz(agent_forge.ForgeAuftrag(art="einlesen", projekt=tmp_path))
     assert _STARTWEG[sprache][0] not in lesen and "forge-start" not in lesen  # beim Einlesen nicht
+
+
+# --- Nachtrag 8 zu WP-21 (Kriterien 12b-1 und 12b-2): nur lesbare Befehlszeilen, kein unbehandelter
+# Fehler beim Start. Fälle bx bis cb.
+
+
+def _startblock(befehl: str, adresse: str | None = None) -> str:
+    inhalt = {"befehl": befehl} if adresse is None else {"befehl": befehl, "adresse": adresse}
+    return "Gebaut.\n```forge-start\n" + json.dumps(inhalt, ensure_ascii=False) + "\n```"
+
+
+_UNSICHTBARE = {
+    "Tab": "\t",
+    "U+202E (Schreibrichtung umkehren)": "\u202e",
+    "U+200B (ohne Breite)": "\u200b",
+    "ESC": "\x1b",
+    "U+2028 (Zeilentrenner)": "\u2028",
+    "NUL": "\x00",
+    "U+00AD (weiches Trennzeichen)": "\u00ad",
+    "U+2029 (Absatztrenner)": "\u2029",
+    "U+FEFF": "\ufeff",
+    "U+0085": "\x85",
+    "Rückschritt": "\x08",
+    "U+2066": "\u2066",
+    "Zeilenumbruch am Ende": "\n",
+}
+
+
+@pytest.mark.parametrize("name", list(_UNSICHTBARE))
+def test_poc_bx_unsichtbare_zeichen_ergeben_kein_angebot(name):
+    zeichen = _UNSICHTBARE[name]
+    assert fg.start_block(_startblock("python a.py")) == {"befehl": "python a.py", "adresse": ""}  # Gegenprobe
+    for befehl in (f"python a.py{zeichen}--x", f"{zeichen}python a.py", f"python a.py{zeichen}"):
+        assert fg.start_block(_startblock(befehl)) is None, (name, befehl)
+
+
+def test_poc_bx_nachricht_endet_trotzdem_erledigt(umg):
+    """Der Vorschlag wird verworfen - ohne Fehler: kein Angebot, die Nachricht endet ``erledigt``."""
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p)
+    liste = forge.status()["startbefehle"]
+    assert liste
+    for name in ("Tab", "U+202E (Schreibrichtung umkehren)", "U+200B (ohne Breite)", "ESC", "U+2028 (Zeilentrenner)"):
+        zeichen = _UNSICHTBARE[name]
+        n = sende(forge, f"ATTRAPPE START python3 gruss.py{zeichen}Welt")
+        assert n["zustand"] == fg.ERLEDIGT and n["grund"] is None, name
+        assert n["vorschlag"] is None and n["ausgewertet"] == [], name
+        # angeboten wird weiter der letzte der Liste, nicht der verworfene Vorschlag
+        assert forge.startangebot() == {"befehl": liste[-1]["befehl"], "adresse": "", "in_liste": True}, name
+    assert forge.status()["startbefehle"] == liste
+    n = sende(forge, "ATTRAPPE START python3 gruss.py Daniel")  # Gegenprobe: eine lesbare Zeile wird angeboten
+    assert n["vorschlag"] == {"befehl": "python3 gruss.py Daniel", "adresse": ""}
+
+
+_KIND_UNLESBARER_START = r"""
+import json, pathlib, sys
+a = json.loads(sys.stdin.readline())
+if a["art"] == "einlesen":
+    print('[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": [], "bestandsbild": {"kann": "K", "aufbau": "A", "anforderungen": "N"}}', flush=True)
+else:
+    pathlib.Path(a["projekt"], "neu-" + a["nachricht"].split()[0] + ".py").write_text("x = 1\n", encoding="utf-8")
+    befehl = {"NUL": "python a.py\x00 --x", "SHY": "python\u00ad a.py --yy"}.get(a["nachricht"], a["nachricht"])
+    print("[Agent] gebaut", flush=True)
+    print("[Agent] ```forge-start", flush=True)
+    print("[Agent] " + json.dumps({"befehl": befehl}), flush=True)
+    print("[Agent] ```", flush=True)
+"""
+
+
+def test_poc_bx_nul_und_weiches_trennzeichen_aus_dem_lauf(umg):
+    kind = umg.tmp / "kind-nul.py"
+    kind.write_text(_KIND_UNLESBARER_START, encoding="utf-8")
+    p = umg.projekt()
+    forge = umg.forge(lambda art: [sys.executable, str(kind)])
+    hefte_an(forge, p)
+    for marke, im_block in (("NUL", "\\u0000"), ("SHY", "\\u00ad")):
+        n = sende(forge, marke)  # das Kind nennt einen Befehl mit NUL bzw. weichem Trennzeichen
+        assert im_block in antwort(n), marke  # der Block ist wirklich so angekommen
+        assert n["zustand"] == fg.ERLEDIGT and n["vorschlag"] is None and forge.startangebot() is None, marke
+    n = sende(forge, "python a.py --lesbar")
+    assert n["vorschlag"] == {"befehl": "python a.py --lesbar", "adresse": ""}
+
+
+def test_poc_by_grenze_von_500_zeichen():
+    genau = "python a.py " + "x" * 488
+    assert len(genau) == 500
+    assert fg.start_block(_startblock(genau)) == {"befehl": genau, "adresse": ""}
+    assert fg.start_block(_startblock(genau + "y")) is None  # 501 Zeichen
+    assert fg.start_block(_startblock("  " + genau + "  ")) == {
+        "befehl": genau,
+        "adresse": "",
+    }  # Leerzeichen am Rand zählen nicht
+
+
+@pytest.mark.parametrize(
+    ("port", "angebot"),
+    [("0", False), ("1", True), ("65535", True), ("65536", False), ("00000", False), ("99999", False)],
+)
+def test_poc_bz_port_der_adresse_eines_vorschlags(port, angebot):
+    adresse = f"http://127.0.0.1:{port}"
+    ergebnis = fg.start_block(_startblock("python app.py", adresse))
+    # Bei einem Port außerhalb 1 bis 65535 wird der ganze Vorschlag verworfen, nicht nur die Adresse.
+    assert ergebnis == ({"befehl": "python app.py", "adresse": adresse} if angebot else None)
+    assert fg.start_block(_startblock("python app.py", adresse + "/pfad")) == (
+        {"befehl": "python app.py", "adresse": adresse + "/pfad"} if angebot else None
+    )
+
+
+def test_poc_ca_von_hand_tab_bleibt_nul_wird_abgelehnt(umg):
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p, bestaetigen=False)
+    mit_tab = "python3 gruss.py\tWelt"
+    forge.aendern(None, [{"befehl": mit_tab, "fundstelle": "", "adresse": ""}])
+    assert forge.status()["startbefehle"] == [{"befehl": mit_tab, "fundstelle": "", "adresse": ""}]  # wie bisher
+    with pytest.raises(fg.ForgeFehler, match="NUL-Zeichen"):
+        forge.aendern(None, [{"befehl": "python3 gruss.py\x00Welt", "fundstelle": "", "adresse": ""}])
+    assert forge.status()["startbefehle"] == [{"befehl": mit_tab, "fundstelle": "", "adresse": ""}]
+    # Auch Länge und unsichtbare Zeichen gelten nur für Vorschläge des Agenten, nicht von Hand.
+    lang = "python3 gruss.py " + "x" * 600
+    assert fg.pruefe_startbefehle([{"befehl": lang}, {"befehl": "python3 a.py \u200b"}])[0]["befehl"] == lang
+    assert (
+        fg.pruefe_startbefehle([{"befehl": "x", "adresse": "http://127.0.0.1:0"}])[0]["adresse"] == "http://127.0.0.1:0"
+    )
+
+
+def test_poc_cb_sichtbare_zeichen_bleiben_erlaubt(umg):
+    befehl = 'python3 grüße.py "Hallo Wörld" && echo „fertig“ | cat 🚀 > aus.txt; ls *.py'
+    assert fg.start_block(_startblock(befehl)) == {"befehl": befehl, "adresse": ""}
+    for einzeln in ("python3 größe.py", "echo 'a' \"b\"", "a && b", "a | b", "echo 🚀", "echo 日本語", "a b"):
+        assert fg.start_block(_startblock(einzeln)) == {"befehl": einzeln, "adresse": ""}, einzeln
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p)
+    n = sende(forge, "ATTRAPPE START python3 gruss.py Jürgen && echo 🚀")
+    assert n["zustand"] == fg.ERLEDIGT and n["vorschlag"] == {
+        "befehl": "python3 gruss.py Jürgen && echo 🚀",
+        "adresse": "",
+    }
+
+
+def test_poc_s2_kein_unbehandelter_fehler_beim_start(client, app, tmp_path, monkeypatch):
+    """Scheitert der Start an der Befehlszeile, antwortet die Route mit 409 und Grund; der in
+    demselben Aufruf übernommene Vorschlag bleibt in der Liste. Nach S1 kommt eine solche Zeile
+    nicht mehr als Vorschlag an - der Fall ist deshalb an ``Forge.play`` erzwungen."""
+    forge = app.state.forge
+    ort = tmp_path / "ort"
+    ort.mkdir()
+    assert client.post("/api/forge/poc", json={"ort": str(ort), "name": "demo-1"}).status_code == 200
+    assert client.post("/api/forge/modus", json={"an": True, "projekt": str(ort / "demo-1")}).status_code == 200
+    befehl = "python3 -c \"print('x')\""
+    nid = client.post("/api/forge/run", json={"text": f"ATTRAPPE START {befehl}"}).json()["id"]
+    assert forge.warte() and forge.nachricht(nid)["vorschlag"]["befehl"] == befehl
+
+    def play_scheitert(zeile, index=None):
+        raise ValueError("embedded null byte")
+
+    monkeypatch.setattr(forge, "play", play_scheitert)
+    r = client.post("/api/forge/start", json={"befehl": befehl})
+    assert r.status_code == 409 and "Prozessstart fehlgeschlagen" in r.json()["detail"]
+    assert "embedded null byte" in r.json()["detail"]
+    s = client.get("/api/forge/status").json()
+    assert s["startbefehle"] == [{"befehl": befehl, "fundstelle": "", "adresse": "", "quelle": "agent"}]  # bleibt
+    assert s["zustand"] == "bestaetigt" and s["play"]["gestartet"] is None and forge.play_kurz() is None
+    monkeypatch.undo()
+    assert client.post("/api/forge/start", json={"befehl": befehl}).status_code == 200  # danach startet er normal
+    assert warte(lambda: (forge.play_kurz() or {}).get("laeuft") is False)
+    assert forge.play_kurz()["zeilen"] == ["x"]
+
+
+def test_poc_s2_play_faengt_eine_zeile_die_sich_nicht_starten_laesst(umg):
+    """Eine Zeile mit NUL kann nur noch am Prüfen vorbei in ``play`` ankommen - auch dort kein
+    unbehandelter Fehler."""
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p)
+    with pytest.raises(fg.ForgeFehler, match="Prozessstart fehlgeschlagen"):
+        forge.play("python3 gruss.py\x00Welt")
+    assert forge.play_kurz() is None and forge.status()["play"]["laeuft"] is False

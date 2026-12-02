@@ -193,5 +193,6 @@ export default {
   "Starten": "Start",
   "Im Browser öffnen": "Open in browser",
   "läuft seit {dauer}": "running for {dauer}",
-  "Letzte Zeilen der Ausgabe des Startbefehls": "Last lines of the start command's output"
+  "Letzte Zeilen der Ausgabe des Startbefehls": "Last lines of the start command's output",
+  "neuer Befehl": "new command"
 };

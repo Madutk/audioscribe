@@ -4353,7 +4353,7 @@ def test_poc_12_karte_hat_den_block_zum_starten():
     regel = regel[: regel.index("}")]
     assert "white-space: pre-wrap" in regel and "overflow-wrap: anywhere" in regel and "ellipsis" not in regel
     # gestartet wird genau die gezeigte Zeile; „Stop“ über die vorhandene Route von „Play“
-    assert "$('sfForgeStarten').onclick = () => tu('/api/forge/start', { befehl: gezeigterBefehl });" in js
+    assert "tu('/api/forge/start', { befehl: gezeigterBefehl });" in js
     assert "$('sfForgeBefehl').textContent = gezeigterBefehl;" in js
     assert "post('/api/forge/play/stop', {})" in js
     assert "tr('läuft seit {dauer}', { dauer: dauer(p.seit, f.jetzt) })" in js and "tr('Exit-Code {code}'" in js
@@ -4365,3 +4365,31 @@ def test_poc_12_karte_hat_den_block_zum_starten():
     # der bisherige Hinweis entfällt, wo der Block ihn ersetzt
     assert "const vorschlag = bereit && !!(st.ergebnis && st.ergebnis.startbefehl) && !f.start;" in js
     assert "window.open(p.adresse" not in js and "setInterval" not in js  # nichts öffnet oder startet von allein
+
+
+def test_poc_s3_starten_ist_nach_einem_wechsel_der_zeile_zwei_sekunden_gesperrt():
+    """Kriterium 12b-2: Struktur und Verdrahtung (ohne Browser; die Suite führt kein JavaScript aus -
+    die reine Funktion ``startSperre`` ist im Browser-Lauf und von Hand mit Zeitstempeln geprüft)."""
+    html, js = _text("index.html"), _text("js/forge-modus.js")
+    karte = html[html.index('id="sfForgeStart"') : html.index('id="sfForgeAusgabe"')]
+    assert '<span class="tag neu" id="sfForgeNeu" hidden>neuer Befehl</span>' in karte
+    assert karte.index('id="sfForgeStarten"') < karte.index('id="sfForgeNeu"')
+    assert "const START_SPERRE_MS = 2000;" in js
+    funktion = js[
+        js.index("function startSperre(alt, befehl, jetzt) {") : js.index("// Dieselbe Pruefung wie im Server")
+    ]
+    # rein: ohne Angebot nichts gesperrt; bleibt die Zeile gleich, bleibt der Stand derselbe; sonst beginnt die Frist neu
+    assert "if (!befehl) return { stand: { befehl: '', seit: 0 }, gesperrt: false };" in funktion
+    assert "const stand = alt.befehl === befehl ? alt : { befehl, seit: jetzt };" in funktion
+    assert "return { stand, gesperrt: jetzt - stand.seit < START_SPERRE_MS };" in funktion
+    assert "Date.now" not in funktion and "$(" not in funktion
+    # der Knopf ist gesperrt, die Marke steht solange; ein Klick in dieser Zeit sendet nichts
+    assert "const sperre = startSperre(angeboten, angebot ? angebot.befehl : '', Date.now());" in js
+    assert "$('sfForgeStarten').disabled = arbeitet || sperre.gesperrt;" in js
+    assert "$('sfForgeNeu').hidden = !(sperre.gesperrt && !laeuft);" in js
+    klick = js[js.index("$('sfForgeStarten').onclick = () => {") :]
+    klick = klick[: klick.index("};")]
+    assert klick.index("if (startSperre(angeboten, gezeigterBefehl, Date.now()).gesperrt) return;") < klick.index(
+        "tu('/api/forge/start'"
+    )
+    assert js.count("setTimeout") == 2  # kein neuer Zeitgeber: Die Sperre fällt mit dem nächsten Status-Abruf

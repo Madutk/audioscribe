@@ -54,6 +54,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
@@ -124,6 +125,10 @@ GEAENDERT_MAX = 20  # Zeilen „Seit dem Einlesen geändert“ (Kriterium 9)
 GEAENDERT_DATEIEN = 10  # Dateinamen je Zeile; darüber nur die Zahl
 MAX_BILDER = 5  # REQ-17, Kriterium 20
 PLAY_ZEILEN = 2000
+VORSCHLAG_MAX = 500  # Zeichen der Befehlszeile eines Vorschlags des Agenten (REQ-21, Kriterium 12b-1)
+# Zeichen, die man nicht sieht oder die die Anzeige verändern: Steuerzeichen (Cc - auch Tab, NUL, ESC),
+# Zeilen- und Absatztrenner (Zl, Zp), Formatzeichen (Cf - ohne Breite, Umkehr der Schreibrichtung).
+UNSICHTBAR: frozenset[str] = frozenset({"Cc", "Zl", "Zp", "Cf"})
 KARTE_ZEILEN = 5  # so viele Ausgabezeilen eines Startbefehls zeigt die Souffleur-Karte (REQ-21, Kriterium 12c)
 KARTE_ZEILE_MAX = 200  # Zeichen je Zeile dort
 _MAX_VERLAUF = 2000  # Zeilen je Lauf im Speicher
@@ -325,6 +330,8 @@ def pruefe_startbefehle(befehle: object) -> list[dict]:
         befehl = str((b or {}).get("befehl") or "").strip() if isinstance(b, dict) else ""
         if not befehl or "\n" in befehl:
             raise ForgeFehler(tr("Ein Startbefehl ist leer oder mehrzeilig."))
+        if "\x00" in befehl:
+            raise ForgeFehler(tr("Ein Startbefehl enthält ein NUL-Zeichen – das lässt sich nicht starten."))
         adresse = str(b.get("adresse") or "").strip()
         if adresse and not _ADRESSE_RE.match(adresse):
             raise ForgeFehler(
@@ -444,20 +451,29 @@ def ablehnung_block(antwort: str) -> str | None:
 def start_block(antwort: str) -> dict | None:
     """Der Startbefehl aus dem letzten Block ``forge-start``, geprüft wie jeder Startbefehl
     (``pruefe_startbefehle``): ``{"befehl", "adresse"}``. ``None`` - ohne Fehler -, wenn es keinen
-    lesbaren Block gibt oder der Befehl leer, mehrzeilig oder die Adresse ungültig ist."""
+    lesbaren Block gibt oder der Befehl leer, mehrzeilig oder die Adresse ungültig ist.
+
+    **Nur eine lesbare Zeile wird angeboten** (Kriterium 12b-1): Der Vorschlag wird ebenso verworfen,
+    wenn die Befehlszeile länger als 500 Zeichen ist oder ein Zeichen enthält, das man nicht sieht
+    oder das die Anzeige verändert (``UNSICHTBAR``), und wenn der Port der Adresse nicht zwischen 1
+    und 65535 liegt. Für von Hand eingetragene Startbefehle gilt das nicht."""
     roh = _letzter_block("forge-start", antwort)
     if not isinstance(roh, dict):
         return None
     befehl, adresse = roh.get("befehl"), roh.get("adresse", "")
     if not isinstance(befehl, str) or not isinstance(adresse, str | None):
         return None
-    befehl = befehl.strip()
-    if "\r" in befehl or "\n" in befehl:
+    befehl = befehl.strip(" ")
+    if len(befehl) > VORSCHLAG_MAX or any(unicodedata.category(z) in UNSICHTBAR for z in befehl):
         return None
     try:
         (sauber,) = pruefe_startbefehle([{"befehl": befehl, "adresse": adresse or ""}])
     except ForgeFehler:
         return None
+    if sauber["adresse"]:
+        port = re.match(r"^http://127\.0\.0\.1:(\d{1,5})", sauber["adresse"])
+        if port is None or not 1 <= int(port.group(1)) <= 65535:
+            return None
     return {"befehl": sauber["befehl"], "adresse": sauber["adresse"]}
 
 
@@ -2312,7 +2328,8 @@ class Forge:
                     env=play_env(),
                     start_new_session=True,
                 )
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
+                # ValueError: eine Zeile, die sich nicht starten lässt (etwa ein NUL-Zeichen).
                 raise ForgeFehler(tr("Prozessstart fehlgeschlagen: {fehler}", fehler=exc)) from exc
             self._play_proc = proc
             self._play = {
@@ -2401,7 +2418,12 @@ class Forge:
         with self._lock:
             liste = self._stand.startbefehle if self._stand is not None else []
             index = next((i for i in range(len(liste) - 1, -1, -1) if liste[i].get("befehl") == befehl), None)
-        self.play(befehl, index)
+        try:
+            self.play(befehl, index)
+        except (ValueError, OSError) as exc:
+            # Kein unbehandelter Fehler beim Start: mit Grund ablehnen. Ein eben übernommener Vorschlag
+            # bleibt in der Liste - der Moderator hat geklickt.
+            raise ForgeFehler(tr("Prozessstart fehlgeschlagen: {fehler}", fehler=exc)) from exc
 
     def play_kurz(self) -> dict | None:
         """Der laufende bzw. zuletzt gelaufene Startbefehl für die Souffleur-Karte: läuft er, seit

@@ -172,5 +172,6 @@
   "Das POC ließ sich hier nicht einrichten: {fehler}": "The POC could not be set up here: {fehler}",
   "Es gibt keinen Startbefehl zum Starten.": "There is no start command to start.",
   "Der Startbefehl hat sich geändert – bitte die neue Zeile ansehen.": "The start command has changed – please look at the new line.",
-  "„Starten“ gibt es in der Karte nur, wenn die Zeile bereit ist.": "“Start” is only available in the card when the row is ready."
+  "„Starten“ gibt es in der Karte nur, wenn die Zeile bereit ist.": "“Start” is only available in the card when the row is ready.",
+  "Ein Startbefehl enthält ein NUL-Zeichen – das lässt sich nicht starten.": "A start command contains a NUL character – that cannot be started."
 }

@@ -271,6 +271,18 @@ function zeichneZeile() {
 }
 
 let gezeigterBefehl = '';   // die Befehlszeile, die im Block steht - nur sie startet „Starten“
+// Gesehen heisst: lange genug gezeigt (REQ-21, Kriterium 12b-2). Wechselt die angebotene Befehlszeile - auch: erscheint
+// sie zum ersten Mal -, ist „Starten“ zwei Sekunden gesperrt, und der Block zeigt solange „neuer Befehl“.
+const START_SPERRE_MS = 2000;
+let angeboten = { befehl: '', seit: 0 };   // die zuletzt angebotene Zeile und seit wann sie gezeigt wird
+
+/** Rein, mit Zeitstempel: der neue Stand der Sperre und ob „Starten“ zur Zeit ``jetzt`` gesperrt ist. Bleibt die
+ *  Zeile gleich, aendert ein Status-Abruf nichts; ohne Angebot ist nichts gesperrt. */
+function startSperre(alt, befehl, jetzt) {
+  if (!befehl) return { stand: { befehl: '', seit: 0 }, gesperrt: false };
+  const stand = alt.befehl === befehl ? alt : { befehl, seit: jetzt };
+  return { stand, gesperrt: jetzt - stand.seit < START_SPERRE_MS };
+}
 // Dieselbe Pruefung wie im Server (ui/forge.py: _ADRESSE_RE): nur eine lokale Adresse wird zum Link.
 const LOKALE_ADRESSE = /^http:\/\/127\.0\.0\.1:\d{1,5}(\/\S*)?$/;
 
@@ -284,12 +296,15 @@ function zeichneStart(f, bereit) {
   const laeuft = !!(p && p.laeuft);
   const angebot = bereit ? f.start : null;
   block.hidden = !(laeuft || (bereit && (angebot || p)));
+  const sperre = startSperre(angeboten, angebot ? angebot.befehl : '', Date.now());
+  angeboten = sperre.stand;
+  $('sfForgeNeu').hidden = !(sperre.gesperrt && !laeuft);
   if (block.hidden) { gezeigterBefehl = ''; return; }
   // Laeuft ein Befehl, steht seine Zeile dort; sonst die angebotene (oder die des beendeten Befehls).
   gezeigterBefehl = laeuft ? p.befehl : angebot ? angebot.befehl : p.befehl;
   $('sfForgeBefehl').textContent = gezeigterBefehl;
   $('sfForgeStarten').hidden = laeuft || !angebot;
-  $('sfForgeStarten').disabled = arbeitet;
+  $('sfForgeStarten').disabled = arbeitet || sperre.gesperrt;
   $('sfForgePlayStop').hidden = !laeuft;
   const stand = $('sfForgeLaeuft');
   // Nach dem Ende: der Exit-Code - solange die Zeile noch den Befehl zeigt, zu dem er gehoert.
@@ -413,7 +428,11 @@ if ($('souffleurForge')) {
   };
   $('sfForgeZurueck').onclick = () => tu('/api/forge/build/zurueck');
   // Starten aus der Karte: genau die gezeigte Zeile; „Stop“ nimmt die vorhandene Route von „Play“.
-  $('sfForgeStarten').onclick = () => tu('/api/forge/start', { befehl: gezeigterBefehl });
+  $('sfForgeStarten').onclick = () => {
+    // Ein Klick in den zwei Sekunden nach einem Wechsel der Zeile sendet nichts (Kriterium 12b-2).
+    if (startSperre(angeboten, gezeigterBefehl, Date.now()).gesperrt) return;
+    tu('/api/forge/start', { befehl: gezeigterBefehl });
+  };
   $('sfForgePlayStop').onclick = () => post('/api/forge/play/stop', {}).catch((err) => { $('sfForgeErr').textContent = err.message; });
   // Klaerung (REQ-21): „Run“ mit oder ohne Antwort, „Trotzdem bauen“, „Verwerfen“.
   $('sfForgeKlaerungRun').onclick = () => tu('/api/forge/klaerung/run', { antwort: $('sfForgeAntwort').value });
