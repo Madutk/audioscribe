@@ -846,7 +846,11 @@ class Forge:
     def kurzstand(self) -> dict:
         """Das Wenige, das die Zeile im Souffleur von Forge braucht - ohne Standbilder und Verlauf."""
         with self._lock:
+            # REQ-21, Kriterium 18: die Werkzeugschritte des laufenden Einlesens - Zahl und letzter.
+            schritte = [z["text"] for z in self._einlesen["zeilen"] if z["art"] == "werkzeug"]
             return {
+                "einlesen_schritte": len(schritte),
+                "einlesen_schritt": schritte[-1] if schritte else None,
                 "angeheftet": self._stand is not None,
                 "zustand": self._stand.zustand if self._stand is not None else None,
                 "arbeit": self._arbeit,

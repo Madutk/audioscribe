@@ -679,9 +679,18 @@ body.pip .pip-bar { display: flex; align-items: center; gap: var(--s2); margin: 
 .sf-forge[hidden] { display: none; }
 .sf-forge-kopf { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
 .sf-forge-projekt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-size: 13px; }
-.sf-forge-status { flex: 0 1 auto; min-width: 0; font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums;
-                   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sf-forge-projekt { flex: 0 2 auto; }
+/* Statustext (REQ-21, Kriterium 20): eigene Zeile, bricht auf hoechstens zwei Zeilen um und endet darueber mit „…“ */
+.sf-forge .sf-forge-status { margin: 4px 0 0; min-width: 0; font-size: 12px; line-height: 1.4; color: var(--fg-muted); font-variant-numeric: tabular-nums;
+                   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+                   white-space: normal; overflow-wrap: anywhere; }
+.sf-forge-projekt { flex: 0 1 auto; }
+/* Laufender Balken ohne Prozent (REQ-21, Kriterium 19) */
+.sf-forge-balken { height: 3px; margin-top: 6px; border-radius: var(--radius-pill); background: var(--border); overflow: hidden; }
+.sf-forge-balken[hidden] { display: none; }
+.sf-forge-balken > i { display: block; width: 30%; height: 100%; border-radius: inherit; background: var(--accent);
+                       animation: sf-forge-lauf 1.6s ease-in-out infinite; }
+@keyframes sf-forge-lauf { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
+@media (prefers-reduced-motion: reduce) { .sf-forge-balken > i { animation: none; width: 100%; opacity: .35; } }
 .sf-forge-hinweis { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; color: var(--warn); }
 .sf-forge-hinweis[hidden] { display: none; }
 .sf-forge-kopf button { flex: none; }

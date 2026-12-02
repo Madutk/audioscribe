@@ -604,12 +604,15 @@
         <div class="sf-forge-kopf">
           <span class="tag forge" translate="no">Forge</span>
           <b class="sf-forge-projekt" id="sfForgeProjekt" translate="no"></b>
-          <span class="sf-forge-status" id="sfForgeStatus"></span>
           <span class="spacer"></span>
           <button class="ghost sm" type="button" id="sfForgeZurueck" hidden>Zurück</button>
           <button class="secondary sm" type="button" id="sfForgeBuild">Build</button>
           <button class="start danger sm" type="button" id="sfForgeStop" hidden><svg class="ic" aria-hidden="true"><use href="#i-square"/></svg><span id="sfForgeStopLabel">Stop</span></button>
         </div>
+        <!-- Statustext (REQ-21): eigene Zeile ueber die ganze Breite, hoechstens zwei Zeilen, der ganze Text im Tooltip -->
+        <p class="sf-forge-status" id="sfForgeStatus"></p>
+        <!-- Laufender Balken ohne Prozent, solange Einlesen, Analyse oder Bau laeuft -->
+        <div class="sf-forge-balken" id="sfForgeBalken" role="progressbar" aria-label="Forge arbeitet" hidden><i></i></div>
         <!-- Zweite, kleinere Zeile: fehlendes Bestandsbild oder unbestaetigte Startbefehle - mit dem Knopf dazu -->
         <p class="hint sf-forge-hinweis" id="sfForgeHinweis" hidden><span id="sfForgeHinweisText"></span>
           <button class="ghost sm" type="button" id="sfForgeFenster" hidden>Startbefehle ansehen</button>

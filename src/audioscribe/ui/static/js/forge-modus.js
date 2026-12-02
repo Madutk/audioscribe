@@ -109,18 +109,24 @@ function dauer(seit, jetzt) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-/** Der Statustext: genau eine Art (Kriterium 34). */
+/** Woran der Agent arbeitet (REQ-21, Kriterium 18): Schrittzahl und letzter Schritt - die Zahl steht vorn.
+ *  Hat er noch kein Werkzeug benutzt: „denkt nach …“. */
+function fortschritt(schritte, schritt) {
+  return schritte > 0 && schritt ? `${tr('Schritt {n}', { n: schritte })} · ${schritt}` : tr('denkt nach …');
+}
+
+/** Der Statustext: genau eine Art (Kriterium 34). Laufzeit und Schrittzahl stehen immer vorn. */
 function statusText(f) {
   const st = f.status || {};
   switch (st.art) {
-    case 'einlesen': return tr('liest Projekt ein … {dauer}', { dauer: dauer(st.seit, f.jetzt) });
+    case 'einlesen': return `${tr('liest Projekt ein … {dauer}', { dauer: dauer(st.seit, f.jetzt) })} · ${fortschritt(st.schritte, st.schritt)}`;
     case 'kein_bestandsbild': return tr('kein Bestandsbild');
     case 'unbestaetigt': return tr('Startbefehle nicht bestätigt');
     case 'analysiert': return tr('analysiert … {dauer}', { dauer: dauer(st.seit, f.jetzt) });
     case 'wertet_aus': return tr('wertet aus …');
     case 'hoert_zu': return tr('hört weiter zu · zuletzt ausgewertet vor {s} s', { s: Math.max(0, Math.floor(f.jetzt - (st.seit || f.jetzt))) });
     case 'zieht_nicht_nach': return tr('zieht nicht nach: {grund}', { grund: st.grund || '' });
-    case 'baut': return tr('baut seit {dauer}', { dauer: dauer(st.seit, f.jetzt) }) + (st.schritt ? ` · ${st.schritt}` : '');
+    case 'baut': return `${tr('baut seit {dauer}', { dauer: dauer(st.seit, f.jetzt) })} · ${fortschritt(st.schritte, st.schritt)}`;
     case 'klaerung': return st.klaerung === 'abgelehnt' ? tr('abgelehnt – du entscheidest') : tr('Rückfrage des Agenten');
     default: return tr('bereit');
   }
@@ -155,7 +161,9 @@ function zeichneZeile() {
   $('sfForgeProjekt').title = f.ordner || '';
   const text = statusText(f);
   $('sfForgeStatus').textContent = text;
-  $('sfForgeStatus').title = text;   // im kleinen Fenster abgeschnitten: der ganze Text als Tooltip
+  $('sfForgeStatus').title = text;   // bricht auf hoechstens zwei Zeilen um; der ganze Text steht im Tooltip
+  // Laufender Balken ohne Prozent, solange Einlesen, Analyse oder Bau laeuft (REQ-21, Kriterium 19).
+  $('sfForgeBalken').hidden = !(['einlesen', 'analysiert', 'baut'].includes(st.art) || f.hinweis === 'einlesen');
 
   $('sfForgeZurueck').hidden = !vorschau;
   $('sfForgeStop').hidden = !baut;
@@ -176,7 +184,7 @@ function zeichneZeile() {
   $('sfForgeHinweis').hidden = !hinweis;
   $('sfForgeHinweisText').textContent = !hinweis ? ''
     : einlesenScharf && hinweis === 'kein_bestandsbild' ? EINLESEN_FRAGE
-      : hinweis === 'einlesen' ? tr('liest Projekt ein … {dauer}', { dauer: dauer(f.hinweis_seit, f.jetzt) })
+      : hinweis === 'einlesen' ? tr('liest Projekt ein … {dauer}', { dauer: dauer(f.hinweis_seit, f.jetzt) }) + ` · ${fortschritt(f.hinweis_schritte, f.hinweis_schritt)}`
         : HINWEIS[hinweis];
   // Derselbe Knopf fuehrt ins Forge-Fenster, wenn der Agent einen Startbefehl vorgeschlagen hat (REQ-21, Kriterium 12).
   const vorschlag = bereit && !!(st.ergebnis && st.ergebnis.startbefehl);

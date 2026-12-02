@@ -736,7 +736,13 @@ class ForgeModus:
                 build = self._build
             n = self.forge.nachricht(build["nachricht"]) if build is not None else None
             schritte = [z["text"] for z in n["zeilen"] if z["art"] == "werkzeug"] if n is not None else []
-            return {"art": ART_BAUT, "seit": seit, "schritt": schritte[-1] if schritte else None}, hinweis
+            # REQ-21, Kriterium 18: dazu die Zahl der bisherigen Schritte; ohne Schritt „denkt nach …“.
+            return {
+                "art": ART_BAUT,
+                "seit": seit,
+                "schritt": schritte[-1] if schritte else None,
+                "schritte": len(schritte),
+            }, hinweis
         if zustand == KLAERUNG:
             with self._lock:
                 klaerung = self._klaerung or {}
@@ -778,7 +784,13 @@ class ForgeModus:
         if hinweis is None or bericht["ergebnis"] is not None or bericht["grund"]:
             return {"art": ART_BEREIT, **bericht}, hinweis
         if hinweis == ART_EINLESEN:
-            return {"art": ART_EINLESEN, "seit": kurz["arbeit_seit"], **bericht}, None
+            return {
+                "art": ART_EINLESEN,
+                "seit": kurz["arbeit_seit"],
+                "schritt": kurz["einlesen_schritt"],
+                "schritte": kurz["einlesen_schritte"],
+                **bericht,
+            }, None
         return {"art": hinweis, **bericht}, None
 
     def status(self) -> dict | None:
@@ -807,6 +819,9 @@ class ForgeModus:
             "hinweis": hinweis,
             # Läuft das Einlesen als Hinweis der zweiten Zeile: seit wann.
             "hinweis_seit": kurz["arbeit_seit"] if hinweis == ART_EINLESEN else None,
+            # ... und woran: letzter Schritt und Zahl der Schritte des Einlesens (REQ-21, Kriterium 18).
+            "hinweis_schritt": kurz["einlesen_schritt"] if hinweis == ART_EINLESEN else None,
+            "hinweis_schritte": kurz["einlesen_schritte"] if hinweis == ART_EINLESEN else 0,
             # Transkript-Zeilen, zu denen es schon einen Wunsch gibt - „an Forge“ ist dort erledigt.
             "zeilen": sorted({z.segment_id for w in self.speicher.alle() for z in w.zitate}),
             "gesperrt": self._laeuft(),

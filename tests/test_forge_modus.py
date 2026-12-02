@@ -3418,3 +3418,88 @@ def test_poc_karte_hat_klaerung_und_den_hinweis_auf_den_startvorschlag():
     assert "tr('Startbefehl vorgeschlagen')" in js
     assert "$('sfForgeFenster').hidden = !(hinweis === 'unbestaetigt' || vorschlag);" in js
     assert ".sf-forge-klaerung[hidden]" in _text("style.css")
+
+
+# --- REQ-21, Kriterien 18 bis 21 (WP-21, Aufgabe 7): Fortschritt in der Souffleur-Karte ---------
+
+
+def test_poc_ak_schrittzahl_und_letzter_schritt_waehrend_des_baus(welt):
+    p = welt.projekt()
+    welt.einschalten(p)
+    welt.starte_sitzung()
+    welt.segmente[60] = seg(60, "Bitte ATTRAPPE SCHRITTE 4 einbauen.")
+    assert welt.modus.an_forge(60)["neu"]
+    stand = welt.vorschau()
+    beginn = time.monotonic()
+    nid = welt.modus.run(stand["paket"]["fassung"])
+    status = welt.modus.status()["status"]  # vor dem ersten Schritt: Der Kindprozess startet erst
+    assert status["art"] == "baut" and status["schritte"] == 0 and status["schritt"] is None
+    time.sleep(max(0.0, 2.5 - (time.monotonic() - beginn)))
+    status = welt.modus.status()["status"]
+    assert status["art"] == "baut" and status["schritte"] in (2, 3) and status["schritt"] == "Read: gruss.py"
+    # Kriterium 21: derselbe Schritt wie im Forge-Fenster, im selben Augenblick gelesen.
+    werkzeug = [z["text"] for z in welt.forge.nachricht(nid)["zeilen"] if z["art"] == "werkzeug"]
+    assert status["schritte"] <= len(werkzeug) <= status["schritte"] + 1 and werkzeug[-1] == status["schritt"]
+    assert welt.forge.warte()
+    n = welt.forge.nachricht(nid)
+    assert n["zustand"] == fg.OHNE_AENDERUNG and sum(1 for z in n["zeilen"] if z["art"] == "werkzeug") == 4
+    assert git(p, "status", "--porcelain") == "" and "schritte" not in welt.modus.status()["status"]
+
+
+_KIND_EINLESEN_MIT_SCHRITTEN = """
+import json, sys, time
+a = json.loads(sys.stdin.readline())
+time.sleep(0.6)
+for name in ("README.md", "gruss.py"):
+    print("[Werkzeug] Read: " + name, flush=True)
+    time.sleep(0.6)
+print("[Agent] gelesen", flush=True)
+print('[Forge-Einlesen] {"zusammenfassung": "Z", "startbefehle": [], "bestandsbild": {"kann": "K", "aufbau": "A", "anforderungen": "N"}}', flush=True)
+"""
+
+
+def test_poc_18_schritt_und_schrittzahl_beim_einlesen(welt):
+    welt.ersatz_kind(_KIND_EINLESEN_MIT_SCHRITTEN)
+    p = welt.projekt()
+    welt.modus.einschalten(str(p))
+    status = welt.modus.status()["status"]  # noch kein Werkzeug benutzt: die Karte zeigt „denkt nach …“
+    assert status["art"] == "einlesen" and status["schritte"] == 0 and status["schritt"] is None and status["seit"]
+    assert warte(lambda: welt.modus.status()["status"].get("schritte") == 2)
+    status = welt.modus.status()["status"]
+    assert status["art"] == "einlesen" and status["schritt"] == "Read: gruss.py"
+    assert welt.forge.status()["einlesen"]["zeilen"][-1] == {"art": "werkzeug", "text": "Read: gruss.py"}
+    assert welt.forge.warte()
+    nachher = welt.modus.status()
+    assert nachher["status"]["art"] == "unbestaetigt" and nachher["hinweis_schritt"] is None
+    # Als zweite Zeile (neben einem Ergebnis oder einem anderen Zustand) trägt der Block dasselbe.
+    welt.forge.neu_einlesen()
+    assert warte(lambda: welt.modus.status()["hinweis_schritte"] == 2 or not welt.forge.arbeitet())
+    block = welt.modus.status()
+    if welt.forge.arbeitet():
+        assert block["status"]["art"] == "einlesen" or block["hinweis"] == "einlesen"
+    assert welt.forge.warte()
+
+
+def test_poc_karte_zeigt_fortschritt_balken_und_bricht_um():
+    """Kriterien 18 bis 20: Struktur und Verdrahtung (ohne Browser)."""
+    html, js, css = _text("index.html"), _text("js/forge-modus.js"), _text("style.css")
+    karte = html[html.index('id="souffleurForge"') : html.index('id="souffleurBody"')]
+    # Der Statustext steht in einer eigenen Zeile unter dem Kopf, darunter der Balken.
+    assert karte.index("</div>") < karte.index('id="sfForgeStatus"') < karte.index('id="sfForgeBalken"')
+    assert '<div class="sf-forge-balken" id="sfForgeBalken" role="progressbar"' in karte and "%" not in karte
+    assert "tr('Schritt {n}', { n: schritte })" in js and "tr('denkt nach …')" in js
+    assert "fortschritt(st.schritte, st.schritt)" in js and "fortschritt(f.hinweis_schritte, f.hinweis_schritt)" in js
+    # Laufzeit und Schrittzahl vorn, der Schritt (der lange Pfad) am Ende.
+    assert "`${tr('Schritt {n}', { n: schritte })} · ${schritt}`" in js
+    assert "`${tr('baut seit {dauer}', { dauer: dauer(st.seit, f.jetzt) })} · ${fortschritt(" in js
+    assert (
+        "$('sfForgeBalken').hidden = !(['einlesen', 'analysiert', 'baut'].includes(st.art) || f.hinweis === 'einlesen');"
+        in js
+    )
+    assert "$('sfForgeStatus').title = text;" in js  # der ganze Text im Tooltip
+    regel = css[css.index(".sf-forge .sf-forge-status {") :]
+    regel = regel[: regel.index("}")]
+    assert "-webkit-line-clamp: 2" in regel and "overflow: hidden" in regel and "white-space: normal" in regel
+    assert "white-space: nowrap" not in regel
+    assert "@media (prefers-reduced-motion: reduce) { .sf-forge-balken > i { animation: none;" in css
+    assert "animation: sf-forge-lauf" in css and "@keyframes sf-forge-lauf" in css

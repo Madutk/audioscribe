@@ -180,5 +180,8 @@ export default {
   "Verwerfen": "Discard",
   "abgelehnt – du entscheidest": "declined – you decide",
   "Rückfrage des Agenten": "The agent has questions",
-  "Startbefehl vorgeschlagen": "Start command suggested"
+  "Startbefehl vorgeschlagen": "Start command suggested",
+  "Schritt {n}": "Step {n}",
+  "denkt nach …": "thinking …",
+  "Forge arbeitet": "Forge is working"
 };
