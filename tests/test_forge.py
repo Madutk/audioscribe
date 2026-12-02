@@ -3473,3 +3473,79 @@ def test_poc_n4_umfeld_ist_kein_thema_fuer_das_projekt(tmp_path, sprache, fragen
     # „Trotzdem bauen“ hat den Absatz nicht - dort ändert sich nichts.
     trotzdem = agent_forge.ForgeAuftrag(art="nachricht", projekt=tmp_path, nachricht="x", ablehnen_erlaubt=False)
     assert satz not in agent_forge.system_zusatz(trotzdem)
+
+
+# --- Nachtrag 5 zu WP-21 (Kriterium 6a): bh2 - Anheften eines Ordners ohne Git im Forge-Fenster -----
+
+
+def test_poc_bh2_anheften_im_forge_fenster_fragt_nach_und_richtet_ein(client, app, tmp_path):
+    forge = app.state.forge
+    starts: list[str] = []
+    monkeypatch_argv = forge._argv
+    forge._argv = lambda art: starts.append(art) or monkeypatch_argv(art)
+    p = tmp_path / "ordner"
+    (p / "daten").mkdir(parents=True)
+    (p / "a.py").write_text("print('a')\n", encoding="utf-8")
+    (p / "daten" / "b.csv").write_text("x;y\n", encoding="utf-8")
+    davor = dateien(p)
+    # ohne Bestätigung: die Auskunft, nichts geschrieben (wie ay)
+    r = client.post("/api/forge/anheften", json={"projekt": str(p)})
+    assert r.status_code == 409 and r.json()["frage"] == "poc_einrichten"
+    assert r.json()["poc"] == {"pfad": str(p.resolve()), "leer": False, "dateien": 2, "mehr": False}
+    assert "POC einrichten" in r.json()["detail"]
+    assert dateien(p) == davor and client.get("/api/forge/status").json()["angeheftet"] is False and starts == []
+    assert client.post("/api/forge/anheften", json={"projekt": str(p), "einrichten": "ja"}).status_code == 409
+    assert dateien(p) == davor  # nur ein ausdrückliches ``true`` ist die Bestätigung
+    # mit Bestätigung: ein Commit mit allem, danach das gewöhnliche Anheften (wie az2)
+    assert client.post("/api/forge/anheften", json={"projekt": str(p), "einrichten": True}).status_code == 200
+    assert forge.warte()
+    assert git(p, "log", "--format=%s") == "forge: new POC"
+    assert sorted(git(p, "show", "--name-only", "--format=", "HEAD").splitlines()) == [
+        "CLAUDE.md",
+        "a.py",
+        "daten/b.csv",
+    ]
+    s = client.get("/api/forge/status").json()
+    assert s["zustand"] == "unbestaetigt" and starts == ["einlesen"] and git(p, "status", "--porcelain") == ""
+
+
+def test_poc_bh2_leerer_ordner_im_forge_fenster(umg):
+    forge = umg.forge()
+    auftraege = _mitschnitt(forge)
+    p = umg.tmp / "leer"
+    p.mkdir()
+    with pytest.raises(fg.PocEinrichten):
+        forge.anheften(str(p))
+    assert list(p.iterdir()) == [] and forge.status()["arbeit"] is None
+    forge.anheften(str(p), einrichten=True)
+    assert forge.status()["zustand"] == fg.BESTAETIGT and forge.status()["arbeit"] is None and auftraege == []
+    assert git(p, "show", "--name-only", "--format=", "HEAD") == "CLAUDE.md"
+
+
+def test_poc_6a_abgelehnter_wiki_ordner_richtet_nichts_ein(umg):
+    forge = umg.forge()
+    p = umg.tmp / "ordner"
+    p.mkdir()
+    (p / "a.py").write_text("x\n", encoding="utf-8")
+    with pytest.raises(fg.ForgeFehler, match="Wiki-Ordner"):
+        forge.anheften(str(p), str(umg.tmp / "gibt-es-nicht"), einrichten=True)
+    assert sorted(x.name for x in p.iterdir()) == ["a.py"] and forge.status()["angeheftet"] is False
+
+
+def test_poc_6a_forge_fenster_fragt_vor_dem_einrichten_nach():
+    html = (_STATISCH / "forge.html").read_text(encoding="utf-8")
+    js = (_STATISCH / "js" / "forge.js").read_text(encoding="utf-8")
+    formular = html[html.index('<form id="fNeu"') : html.index("</form>")]
+    assert (
+        '<div class="forge-poc-frage" id="fPocFrage" role="alertdialog" aria-labelledby="fPocFrageText" hidden>'
+        in formular
+    )
+    assert '<button type="button" id="fPocFrageJa">POC einrichten</button>' in formular
+    assert '<button type="button" class="secondary" id="fPocFrageNein">Abbrechen</button>' in formular
+    assert "err.data.frage === 'poc_einrichten' && !anfrage.einrichten" in js
+    assert "$('fPocFrageJa').onclick = () => { if (pocAnfrage) hefteAn({ ...pocAnfrage, einrichten: true }); };" in js
+    assert "$('fPocFrageNein').onclick = () => zeigePocFrage(null);" in js
+    assert (
+        "tr('Der Ordner ist leer.')" in js
+        and "tr('{n} Dateien kommen in den ersten Commit.', { n: poc.dateien })" in js
+    )

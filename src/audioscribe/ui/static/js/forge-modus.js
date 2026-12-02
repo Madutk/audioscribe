@@ -35,6 +35,36 @@ function zeichneSchalter() {
 /** Meldung des Schalters: in der Fehlerzeile der Karte - sichtbar auch bei ausgeschaltetem Forge-Modus. */
 const melde = (text) => { $('souffleurErr').textContent = text || ''; };
 
+/** Der Text der Rückfrage „POC einrichten?“ (REQ-21, Kriterium 6a): Pfad und Zahl der Dateien, die in den
+ *  ersten Commit kämen. Derselbe Wortlaut wie im Forge-Fenster (forge.js). */
+function pocFrage(poc) {
+  const zahl = poc.leer ? tr('Der Ordner ist leer.')
+    : poc.mehr ? tr('Mehr als 10.000 Dateien kommen in den ersten Commit.')
+      : poc.dateien === 1 ? tr('1 Datei kommt in den ersten Commit.')
+        : tr('{n} Dateien kommen in den ersten Commit.', { n: poc.dateien });
+  return tr('Der Ordner ist kein Git-Repo. Hier ein POC einrichten? {pfad}', { pfad: poc.pfad }) + ' ' + zahl;
+}
+
+/** Den Modus einschalten. Ist der Ordner kein Git-Repo, fragt der Server nach („POC einrichten?“) und schreibt
+ *  nichts: Erst nach „POC einrichten“ geht dieselbe Anfrage mit der Bestätigung noch einmal hinaus.
+ *  Liefert die Antwort - oder null, wenn abgebrochen wurde bzw. (ausgekoppelt) der zweite Schritt aussteht. */
+async function schalteEin(body) {
+  try {
+    return await post('/api/forge/modus', body);
+  } catch (err) {
+    if (!(err.data && err.data.frage === 'poc_einrichten') || body.einrichten) throw err;
+    const frage = pocFrage(err.data.poc);
+    if (istAusgekoppelt()) {
+      // Der Dialog der Oberflaeche gehoert zum Hauptfenster: ausgekoppelt zweistufig, wie beim Projektwechsel.
+      wechsel = { ordner: body.projekt, bis: Date.now() + 15000, einrichten: true };
+      melde(frage + ' ' + tr('Zum Bestätigen den Schalter „Forge“ noch einmal einschalten.'));
+      return null;
+    }
+    if (!(await askConfirm({ title: tr('POC einrichten'), text: frage, ok: tr('POC einrichten') }))) return null;
+    return post('/api/forge/modus', { ...body, einrichten: true });
+  }
+}
+
 async function schalte() {
   const an = $('souffleurForgeOn').checked;
   melde('');
@@ -48,9 +78,10 @@ async function schalte() {
     }
     // Ausgekoppelt, zweiter Schritt der Rueckfrage: derselbe Ordner, jetzt mit Zustimmung.
     if (wechsel && Date.now() < wechsel.bis) {
-      const ordner = wechsel.ordner;
+      const { ordner, einrichten } = wechsel;
       wechsel = null;
-      uebernimm((await post('/api/forge/modus', { an: true, projekt: ordner, loesen: true })).forge_modus);
+      const zweite = await schalteEin({ an: true, projekt: ordner, loesen: true, einrichten: !!einrichten });
+      if (zweite) uebernimm(zweite.forge_modus);
       return;
     }
     wechsel = null;
@@ -66,7 +97,7 @@ async function schalte() {
     if (!ordner) return;   // abgebrochen: der Schalter bleibt aus
     let antwort;
     try {
-      antwort = await post('/api/forge/modus', { an: true, projekt: ordner });
+      antwort = await schalteEin({ an: true, projekt: ordner });
     } catch (err) {
       if (!(err.data && err.data.frage === 'loesen')) throw err;
       // Ein anderes Projekt ist angeheftet: erst nach Ja wird geloest und neu angeheftet (Kriterium 2).
@@ -79,8 +110,9 @@ async function schalte() {
         return;
       }
       if (!(await askConfirm({ title: tr('Projekt wechseln'), text: frage, ok: tr('Lösen und anheften') }))) return;
-      antwort = await post('/api/forge/modus', { an: true, projekt: ordner, loesen: true });
+      antwort = await schalteEin({ an: true, projekt: ordner, loesen: true });
     }
+    if (!antwort) return;   // „POC einrichten?“ abgebrochen (oder ausgekoppelt: wartet auf den zweiten Schritt)
     uebernimm(antwort.forge_modus);
   } catch (err) {
     melde(err.message);   // der Grund steht in der Fehlerzeile der Karte; der Schalter bleibt aus

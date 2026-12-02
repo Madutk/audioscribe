@@ -59,6 +59,14 @@
             <button class="secondary" type="button" id="fWikiWahl" aria-label="Wiki-Ordner wählen" hidden><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>Ordner wählen …</button>
           </div></div>
         <p class="err" id="fMeldung" role="alert"></p>
+        <!-- Rueckfrage (REQ-21, Kriterium 6a): Der Ordner ist kein Git-Repo - erst „POC einrichten“ sendet die Bestaetigung -->
+        <div class="forge-poc-frage" id="fPocFrage" role="alertdialog" aria-labelledby="fPocFrageText" hidden>
+          <p id="fPocFrageText"></p>
+          <div class="row forge-knoepfe">
+            <button type="button" id="fPocFrageJa">POC einrichten</button>
+            <button type="button" class="secondary" id="fPocFrageNein">Abbrechen</button>
+          </div>
+        </div>
         <button type="submit" id="fAnheftenBtn">Anheften und einlesen</button>
       </form>
 

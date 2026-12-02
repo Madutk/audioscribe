@@ -197,18 +197,48 @@ $('fWikiWahl').onclick = () => ordnerWaehlen('fWiki', tr('Wiki-Ordner wählen'))
 // Gibt es auf diesem Rechner einen Ordnerdialog? Das sagt der Server wie der Hauptoberfläche.
 api('/api/kontext').then((k) => zeigeOrdnerKnoepfe(!!(k && k.dialog_nativ))).catch(() => {});
 
-$('fNeu').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
+/** Der Text der Rückfrage „POC einrichten?“ (REQ-21, Kriterium 6a) - derselbe Wortlaut wie am Schalter der
+ *  Souffleur-Karte (forge-modus.js). */
+function pocFrage(poc) {
+  const zahl = poc.leer ? tr('Der Ordner ist leer.')
+    : poc.mehr ? tr('Mehr als 10.000 Dateien kommen in den ersten Commit.')
+      : poc.dateien === 1 ? tr('1 Datei kommt in den ersten Commit.')
+        : tr('{n} Dateien kommen in den ersten Commit.', { n: poc.dateien });
+  return tr('Der Ordner ist kein Git-Repo. Hier ein POC einrichten? {pfad}', { pfad: poc.pfad }) + ' ' + zahl;
+}
+
+let pocAnfrage = null;   // die Anheften-Anfrage, zu der die Rückfrage „POC einrichten?“ offen ist
+
+function zeigePocFrage(anfrage, poc) {
+  pocAnfrage = anfrage;
+  $('fPocFrage').hidden = !anfrage;
+  $('fPocFrageText').textContent = anfrage ? pocFrage(poc) : '';
+}
+
+/** Anheften. Ist der Ordner kein Git-Repo, antwortet der Server mit der Rückfrage und schreibt nichts -
+ *  erst „POC einrichten“ sendet dieselbe Anfrage mit der Bestätigung. */
+async function hefteAn(anfrage) {
   $('fAnheftenBtn').disabled = true;
+  $('fMeldung').textContent = '';
   try {
-    await post('/api/forge/anheften', { projekt: $('fProjekt').value, wiki: $('fWiki').value || null });
+    await post('/api/forge/anheften', anfrage);
+    zeigePocFrage(null);
     await hole();
   } catch (err) {
-    $('fMeldung').textContent = err.message;
+    if (err.data && err.data.frage === 'poc_einrichten' && !anfrage.einrichten) zeigePocFrage(anfrage, err.data.poc);
+    else { zeigePocFrage(null); $('fMeldung').textContent = err.message; }
   } finally {
     $('fAnheftenBtn').disabled = false;
   }
+}
+
+$('fNeu').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  hefteAn({ projekt: $('fProjekt').value, wiki: $('fWiki').value || null });
 });
+$('fPocFrageJa').onclick = () => { if (pocAnfrage) hefteAn({ ...pocAnfrage, einrichten: true }); };
+$('fPocFrageNein').onclick = () => zeigePocFrage(null);
+$('fProjekt').addEventListener('input', () => zeigePocFrage(null));   // ein anderer Pfad: die Rückfrage gilt nicht mehr
 // „Neues POC“ (REQ-21): Der Server legt Ordner, Git-Repo und CLAUDE.md an und heftet sofort bestaetigt an.
 $('fPoc').addEventListener('submit', async (ev) => {
   ev.preventDefault();

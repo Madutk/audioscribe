@@ -183,5 +183,11 @@ export default {
   "Startbefehl vorgeschlagen": "Start command suggested",
   "Schritt {n}": "Step {n}",
   "denkt nach …": "thinking …",
-  "Forge arbeitet": "Forge is working"
+  "Forge arbeitet": "Forge is working",
+  "POC einrichten": "Set up POC",
+  "Der Ordner ist leer.": "The folder is empty.",
+  "Mehr als 10.000 Dateien kommen in den ersten Commit.": "More than 10,000 files go into the first commit.",
+  "1 Datei kommt in den ersten Commit.": "1 file goes into the first commit.",
+  "{n} Dateien kommen in den ersten Commit.": "{n} files go into the first commit.",
+  "Der Ordner ist kein Git-Repo. Hier ein POC einrichten? {pfad}": "The folder is not a Git repo. Set up a POC here? {pfad}"
 };

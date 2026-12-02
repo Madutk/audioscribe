@@ -114,6 +114,8 @@ SCHEMA_DATEI = "CLAUDE.md"  # = agent.forge.SCHEMA_DATEI (hier ohne Agent-Import
 FRAGEN_MAX = 3  # Fragen je Fragerunde (G8)
 FRAGE_MAX = 200  # Zeichen je Frage
 GRUND_MAX = 300  # Zeichen des Grunds einer Ablehnung
+POC_DATEIEN_MAX = 10_000  # so weit zählt die Rückfrage „POC einrichten?“ (Kriterium 6a)
+OHNE_INHALT: frozenset[str] = frozenset({".DS_Store"})  # zählt nicht als Inhalt eines Ordners (G9)
 QUELLE_AGENT = "agent"  # Kennzeichen eines Startbefehls: vom Agenten genannt, vom Moderator übernommen
 ANTWORT_ZEILEN = 2000  # so viele Zeilen der Antwort hält ein Lauf für die Auswertung der Blöcke
 BESTAND_FELDER: tuple[str, ...] = ("kann", "aufbau", "anforderungen")
@@ -157,6 +159,16 @@ _GIT_OHNE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 
 class ForgeFehler(Exception):  # noqa: N818 - deutsche Benennung: Fehler statt Error
     """Eine Aktion wird mit Grund abgelehnt; geändert wurde nichts."""
+
+
+class PocEinrichten(ForgeFehler):
+    """Der Ordner ist kein Git-Repo und liegt in keinem: Forge fragt einmal nach, ob es hier ein POC
+    einrichten soll (REQ-21, Kriterium 6a). Geschrieben wurde nichts. ``auskunft``: ``pfad``,
+    ``leer``, ``dateien`` (gezählt bis 10.000) und ``mehr`` (es sind mehr als 10.000)."""
+
+    def __init__(self, text: str, auskunft: dict) -> None:
+        super().__init__(text)
+        self.auskunft = auskunft
 
 
 class GitFehler(Exception):  # noqa: N818 - deutsche Benennung: Fehler statt Error
@@ -319,6 +331,24 @@ def pruefe_startbefehle(befehle: object) -> list[dict]:
 
 
 # --- POC-Regeln und die Blöcke in der Antwort des Agenten (REQ-21) --------------------------------
+
+
+def poc_auskunft(pfad: Path) -> dict:
+    """Was die Rückfrage „POC einrichten?“ nennt: Pfad, ob der Ordner leer ist (``.DS_Store`` zählt
+    nicht als Inhalt) und die Zahl der Dateien, die in den ersten Commit kämen - gezählt bis 10.000,
+    ohne Symlinks zu folgen (eine Verknüpfung zählt als eine Datei). Liest nur."""
+    try:
+        leer = not any(e.name not in OHNE_INHALT for e in os.scandir(pfad))
+    except OSError:
+        leer = False
+    dateien, mehr = 0, False
+    if not leer:
+        for _ordner, unterordner, namen in os.walk(pfad, followlinks=False):
+            dateien += len(namen) + sum(1 for u in unterordner if os.path.islink(os.path.join(_ordner, u)))
+            if dateien > POC_DATEIEN_MAX:
+                dateien, mehr = POC_DATEIEN_MAX, True
+                break
+    return {"pfad": str(pfad), "leer": leer, "dateien": dateien, "mehr": mehr}
 
 
 def poc_regeln_standard() -> str:
@@ -1235,21 +1265,140 @@ class Forge:
 
     # --- Anheften ---------------------------------------------------------------------------
 
-    def anheften(self, projekt_raw: str, wiki_raw: str | None = None) -> None:
+    @staticmethod
+    def _pruefe_wiki(wiki_raw: str | None) -> Path | None:
+        if not wiki_raw or not wiki_raw.strip():
+            return None
+        wiki = Path(wiki_raw.strip()).expanduser()
+        if not wiki.is_absolute() or not wiki.is_dir():
+            raise ForgeFehler(tr("Der Wiki-Ordner ist kein Ordner: {pfad}", pfad=wiki))
+        return wiki.resolve()
+
+    def _pruefe_poc_ordner(self, pfad: Path) -> None:
+        """Für einen Ordner, der kein Git-Repo ist: ablehnen ohne Rückfrage, mit Grund - der
+        Benutzerordner selbst, die Wurzel des Dateisystems, ein Ordner innerhalb eines Git-Repos
+        (auch dessen ``.git``), ein Ordner mit einem ``.git``, das kein Repo ist."""
+        if pfad == Path(pfad.anchor):
+            raise ForgeFehler(tr("Die Wurzel des Dateisystems wird kein POC: {pfad}", pfad=pfad))
+        with contextlib.suppress(RuntimeError, OSError):
+            if pfad == Path.home().resolve():
+                raise ForgeFehler(tr("Der Benutzerordner selbst wird kein POC: {pfad}", pfad=pfad))
+        try:
+            repo = self.git(pfad, "rev-parse", "--git-dir").strip()
+        except GitFehler:
+            repo = ""
+        if repo:
+            raise ForgeFehler(tr("Der Ordner liegt in einem Git-Repo, ist aber nicht dessen Wurzel: {pfad}", pfad=pfad))
+        if os.path.lexists(pfad / ".git"):
+            raise ForgeFehler(
+                tr(
+                    "Im Ordner liegt ein „.git“, das Git nicht als Repo erkennt – das fasst Forge nicht an: {pfad}",
+                    pfad=pfad,
+                )
+            )
+
+    def _richte_poc_ein(self, pfad: Path, auskunft: dict) -> bool:
+        """Kriterium 6a, nach dem Ja des Moderators: im vorhandenen Ordner Git einrichten, ``.forge/``
+        ausschließen, die ``CLAUDE.md`` mit den POC-Regeln schreiben (nur wenn keine da ist) und
+        genau einen Commit ``forge: new POC`` anlegen - ohne Agent, ohne KI-Aufruf.
+
+        Leerer Ordner: wie ein neues POC - der Commit enthält nur die ``CLAUDE.md``, das Projekt ist
+        danach ``bestaetigt`` angeheftet (liefert ``True``). Ordner mit Inhalt: Der Commit nimmt alles
+        Vorhandene auf; angeheftet wird danach auf dem gewöhnlichen Weg (liefert ``False``).
+
+        Scheitert ein Schritt, verschwindet wieder, was dieser Aufruf angelegt hat - ``.git``,
+        ``.forge/``, eine von ihm geschriebene ``CLAUDE.md`` - und sonst nichts. Aufrufer hält die Arbeit."""
+        leer = bool(auskunft["leer"])
+        schema = pfad / SCHEMA_DATEI
+        forge_da = os.path.lexists(self._forge_ordner(pfad))
+        schema_geschrieben = False
+        regeln = self.poc_regeln()["text"]
+        try:
+            self._pruefe_ablage(pfad)  # Nachtrag 1, N1: nie über einen Symlink ``.forge`` hinaus
+            self.git(pfad, "init")
+            # Eine Vorlage des Rechners (init.templateDir) kann Konfiguration mitbringen.
+            self._pruefe_git_konfiguration(pfad)
+            self._trage_ausschluss_ein(pfad)
+            if leer:
+                # ``.DS_Store`` zählt nicht als Inhalt und kommt nicht in den Commit: lokal ausschließen,
+                # sonst wäre der Stand des neuen POC nicht sauber.
+                for name in sorted(OHNE_INHALT):
+                    if os.path.lexists(pfad / name):
+                        with self.ausschluss_datei(pfad).open("ab") as fh:
+                            fh.write(name.encode("utf-8") + b"\n")
+            if not os.path.lexists(schema):
+                schema.write_text(regeln if regeln.endswith("\n") else regeln + "\n", encoding="utf-8")
+                schema_geschrieben = True
+            if leer:
+                self.git(pfad, "add", "--", SCHEMA_DATEI)
+            else:
+                self.git(pfad, "add", "-A")
+            self.git(pfad, "commit", "--no-verify", "-m", POC_BETREFF)
+            if self.git(pfad, "status", "--porcelain").strip():
+                raise ForgeFehler(tr("Nach dem Einrichten ist der Stand des Ordners nicht sauber."))
+            if not leer:
+                return False
+            kopf = self.git(pfad, "rev-parse", "HEAD").strip()
+            stand = Stand(
+                projekt=str(pfad),
+                zustand=BESTAETIGT,
+                bestandsbild={"kann": tr("neu angelegt"), "aufbau": "", "anforderungen": ""},
+            )
+            with self._lock:
+                self._stand = stand
+                self._meldung = None
+                self._einlesen = {"zeilen": [], "verbrauch": None}
+                self._geaendert = []
+                self._bestand_commit = kopf
+                self._aus_aufgehobenem = False
+                self._ablage_fuer = str(pfad)
+                self._schreibe_bestand(streng=True)
+                self._speichern()
+                self._melde_bestand()
+            return True
+        except (GitFehler, OSError, ForgeFehler) as exc:
+            with self._lock:
+                if self._stand is not None and self._stand.projekt == str(pfad):
+                    self._vergiss_speicher()
+            # Nur was dieser Aufruf angelegt hat - nie den Ordner, nie vorhandene Dateien.
+            shutil.rmtree(pfad / ".git", ignore_errors=True)
+            if not forge_da and not self._forge_ordner(pfad).is_symlink():
+                shutil.rmtree(self._forge_ordner(pfad), ignore_errors=True)
+            if schema_geschrieben:
+                with contextlib.suppress(OSError):
+                    schema.unlink()
+            if isinstance(exc, ForgeFehler):
+                raise
+            raise ForgeFehler(
+                tr("Das POC ließ sich hier nicht einrichten: {fehler}", fehler=" ".join(str(exc).split())[:300])
+            ) from exc
+
+    def anheften(self, projekt_raw: str, wiki_raw: str | None = None, *, einrichten: bool = False) -> None:
         """Ordner prüfen (Git, sauber) und das Einlesen starten. Lehnt mit Grund ab, ohne etwas
-        zu schreiben."""
+        zu schreiben.
+
+        Ist der Ordner kein Git-Repo und liegt in keinem, fragt Forge nach (``PocEinrichten`` mit
+        der Auskunft) und schreibt nichts; mit ``einrichten=True`` - dem Ja des Moderators - richtet
+        es dort ein POC ein (Kriterium 6a): leerer Ordner sofort ``bestaetigt``, Ordner mit Inhalt
+        nach dem ersten Commit das gewöhnliche Anheften mit Einlesen."""
         with self._lock:
             if self._stand is not None:
                 raise ForgeFehler(tr("Es ist schon ein Projekt angeheftet – erst lösen."))
             self._belege(ARBEIT_EINLESEN)
         try:
-            projekt = self._pruefe_ordner(projekt_raw)
-            wiki = None
-            if wiki_raw and wiki_raw.strip():
-                wiki = Path(wiki_raw.strip()).expanduser()
-                if not wiki.is_absolute() or not wiki.is_dir():
-                    raise ForgeFehler(tr("Der Wiki-Ordner ist kein Ordner: {pfad}", pfad=wiki))
-                wiki = wiki.resolve()
+            try:
+                projekt = self._pruefe_ordner(projekt_raw)
+            except PocEinrichten as frage:
+                if not einrichten:
+                    raise
+                projekt = Path(frage.auskunft["pfad"])
+                self._pruefe_wiki(wiki_raw)  # vor dem Einrichten: ein abgelehnter Wiki-Ordner legt nichts an
+                if self._richte_poc_ein(projekt, frage.auskunft):
+                    self._frei()
+                    self._setze_bild_basis()  # Beginn des Gesprächs, wie bei „Neues POC“
+                    return
+                projekt = self._pruefe_ordner(str(projekt))  # jetzt ein Git-Repo: das gewöhnliche Anheften
+            wiki = self._pruefe_wiki(wiki_raw)
             stand = Stand(projekt=str(projekt), wiki=str(wiki) if wiki is not None else None)
             # REQ-21, Kriterien 9 und 10: vor dem Einlesen die Ausschlusszeile, dann der Altbestand.
             self._richte_ablage_ein(projekt)
@@ -1444,7 +1593,11 @@ class Forge:
         try:
             wurzel = self.git(pfad, "rev-parse", "--show-toplevel").strip()
         except GitFehler as exc:
-            raise ForgeFehler(tr("Der Ordner ist kein Git-Repo: {pfad}", pfad=pfad)) from exc
+            self._pruefe_poc_ordner(pfad)  # lehnt Benutzerordner, Wurzel und Ordner in einem Repo ab
+            # Kriterium 6a: kein Git-Repo und in keinem - nicht ablehnen, sondern einmal nachfragen.
+            raise PocEinrichten(
+                tr("Der Ordner ist kein Git-Repo: {pfad} – hier ein POC einrichten?", pfad=pfad), poc_auskunft(pfad)
+            ) from exc
         if not wurzel or Path(wurzel).resolve() != pfad:
             raise ForgeFehler(
                 tr("Der Ordner ist nicht die Wurzel eines Git-Repos (die liegt in {wurzel}).", wurzel=wurzel)
@@ -2298,6 +2451,9 @@ def haenge_routen_an(app, forge: Forge, modus=None) -> None:
     def _tu(aktion: Callable[[], object]) -> JSONResponse:
         try:
             wert = aktion()
+        except PocEinrichten as exc:
+            # Kriterium 6a: keine Ablehnung, sondern die Rückfrage - maschinenlesbar, nichts geschrieben.
+            return JSONResponse({"detail": str(exc), "frage": "poc_einrichten", "poc": exc.auskunft}, status_code=409)
         except ForgeFehler as exc:
             raise HTTPException(409, str(exc)) from exc
         return JSONResponse({"ok": True, "id": wert if isinstance(wert, str) else None})
@@ -2321,7 +2477,7 @@ def haenge_routen_an(app, forge: Forge, modus=None) -> None:
             projekt = _text(body, "projekt")
             if modus is not None:
                 modus.pruefe_anheften(projekt)
-            forge.anheften(projekt, _text_oder_nichts(body, "wiki"))
+            forge.anheften(projekt, _text_oder_nichts(body, "wiki"), einrichten=body.get("einrichten") is True)
 
         return _tu(anheften)
 
@@ -2432,6 +2588,7 @@ __all__ = [
     "ZURUECKGENOMMEN",
     "Forge",
     "ForgeFehler",
+    "PocEinrichten",
     "build_forge_argv",
     "haenge_routen_an",
     "ohne_bloecke",

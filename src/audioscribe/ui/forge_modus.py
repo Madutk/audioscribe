@@ -40,7 +40,17 @@ from audioscribe.models import format_timecode
 from audioscribe.souffleur import forge_analyse as analyse_modul
 from audioscribe.souffleur import wuensche as wm
 from audioscribe.souffleur.ki import KiFehler
-from audioscribe.ui.forge import ABGELEHNT, ERLEDIGT, LAEUFT, MAX_BILDER, RUECKFRAGE, Forge, ForgeFehler, ohne_bloecke
+from audioscribe.ui.forge import (
+    ABGELEHNT,
+    ERLEDIGT,
+    LAEUFT,
+    MAX_BILDER,
+    RUECKFRAGE,
+    Forge,
+    ForgeFehler,
+    PocEinrichten,
+    ohne_bloecke,
+)
 
 BEREIT = "bereit"
 ANALYSIERT = "analysiert"
@@ -218,10 +228,14 @@ class ForgeModus:
             self._zustand = BEREIT
             self._seit = None
 
-    def einschalten(self, ordner: str, *, loesen: bool = False) -> None:
+    def einschalten(self, ordner: str, *, loesen: bool = False, einrichten: bool = False) -> None:
         """Den Forge-Modus für einen Projektordner einschalten (Kriterien 1 bis 3a). Der Ordner
         wird geprüft und angeheftet wie in Forge; bei Ablehnung bleibt der Modus aus, und nichts
-        wird geschrieben. Ein anderes angeheftetes Projekt wird nur mit ``loesen=True`` gelöst."""
+        wird geschrieben. Ein anderes angeheftetes Projekt wird nur mit ``loesen=True`` gelöst.
+
+        Ein Ordner ohne Git (REQ-21, Kriterium 6a): Ohne ``einrichten=True`` kommt die Rückfrage
+        (``PocEinrichten``), der Modus bleibt aus, nichts wird geschrieben - auch gelöst wird dann
+        nichts. Mit dem Ja richtet Forge dort ein POC ein; danach ist der Modus an."""
         if variante.aktiv():
             raise ForgeFehler(variante.hinweis_analyse())
         angeheftet = self.forge.projekt()
@@ -243,12 +257,17 @@ class ForgeModus:
                 )
             if self.forge.arbeitet():
                 raise ForgeFehler(tr("Forge arbeitet gerade – erst abwarten oder stoppen."))
-            self.forge.pruefe_ordner(ordner)  # erst prüfen: ein abgelehnter Ordner löst nichts
+            try:
+                self.forge.pruefe_ordner(ordner)  # erst prüfen: ein abgelehnter Ordner löst nichts
+            except PocEinrichten:
+                if not einrichten:
+                    raise  # erst die Rückfrage - gelöst wird noch nichts
             self.forge.loesen()
             self.nach_loesen()
             angeheftet = None
         if angeheftet is None:
-            self.forge.anheften(ordner)  # prüft, heftet an und liest ein - oder lehnt mit Grund ab
+            # prüft, heftet an und liest ein - oder lehnt mit Grund ab bzw. fragt nach (Kriterium 6a)
+            self.forge.anheften(ordner, einrichten=einrichten)
         projekt = self.forge.projekt() or str(Path(ordner).expanduser())
         with self._lock:
             self._an = True
@@ -898,6 +917,9 @@ def haenge_routen_an(app, modus: ForgeModus) -> None:
             aktion()
         except AnderesProjekt as exc:
             return JSONResponse({"detail": str(exc), "frage": "loesen", "angeheftet": exc.angeheftet}, status_code=409)
+        except PocEinrichten as exc:
+            # REQ-21, Kriterium 6a: Rückfrage statt Ablehnung - der Schalter bleibt aus, nichts ist geschrieben.
+            return JSONResponse({"detail": str(exc), "frage": "poc_einrichten", "poc": exc.auskunft}, status_code=409)
         except Veraltet as exc:
             return JSONResponse({"detail": str(exc), "forge_modus": exc.stand}, status_code=409)
         except ForgeFehler as exc:
@@ -915,7 +937,11 @@ def haenge_routen_an(app, modus: ForgeModus) -> None:
         ordner = body.get("projekt")
         if not isinstance(ordner, str):
             raise HTTPException(422, tr("Feld „{feld}“ fehlt oder ist kein Text.", feld="projekt"))
-        return _tu(lambda: modus.einschalten(ordner, loesen=body.get("loesen") is True))
+        return _tu(
+            lambda: modus.einschalten(
+                ordner, loesen=body.get("loesen") is True, einrichten=body.get("einrichten") is True
+            )
+        )
 
     @app.post("/api/forge/wunsch")
     def api_forge_wunsch(body: dict = Body(...)):  # noqa: B008 - FastAPI liest den Rumpf so

@@ -162,5 +162,12 @@
   "„.forge“ im Projekt ist kein gewöhnlicher Ordner (Symlink oder Datei) – dort legt Forge nichts ab: {pfad}": "“.forge” in the project is not an ordinary folder (symlink or file) – Forge keeps nothing there: {pfad}",
   "„.forge/bestand.json“ im Projekt ist keine gewöhnliche Datei (Symlink oder Ordner) – Forge liest und schreibt sie nicht: {pfad}": "“.forge/bestand.json” in the project is not an ordinary file (symlink or folder) – Forge neither reads nor writes it: {pfad}",
   "„.forge“ im Projekt ließ sich nicht prüfen: {fehler}": "“.forge” in the project could not be checked: {fehler}",
-  "Der Lauf der Klärung startet gerade.": "The clarification run is starting right now."
+  "Der Lauf der Klärung startet gerade.": "The clarification run is starting right now.",
+  "Der Ordner ist kein Git-Repo: {pfad} – hier ein POC einrichten?": "The folder is not a Git repo: {pfad} – set up a POC here?",
+  "Die Wurzel des Dateisystems wird kein POC: {pfad}": "The root of the file system does not become a POC: {pfad}",
+  "Der Benutzerordner selbst wird kein POC: {pfad}": "The home folder itself does not become a POC: {pfad}",
+  "Der Ordner liegt in einem Git-Repo, ist aber nicht dessen Wurzel: {pfad}": "The folder lies inside a Git repo but is not its root: {pfad}",
+  "Im Ordner liegt ein „.git“, das Git nicht als Repo erkennt – das fasst Forge nicht an: {pfad}": "The folder contains a “.git” that Git does not recognise as a repo – Forge does not touch it: {pfad}",
+  "Nach dem Einrichten ist der Stand des Ordners nicht sauber.": "After setting it up, the state of the folder is not clean.",
+  "Das POC ließ sich hier nicht einrichten: {fehler}": "The POC could not be set up here: {fehler}"
 }

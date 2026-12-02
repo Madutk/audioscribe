@@ -3753,3 +3753,281 @@ def test_poc_av_zweite_nachricht_nach_dem_abgleich_aendert_nichts(welt):
     s = welt.modus.status()
     assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"]["zustand"] == "ohne_aenderung"
     assert welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN}
+
+
+# =============================================================================================
+# Nachtrag 5 zu WP-21 (REQ-21, Kriterium 6a, G9): POC aus einem vorhandenen Ordner ohne Git -
+# am Schalter „Forge“ der Souffleur-Karte. Fälle aw bis bg2; bh2 (Forge-Fenster) steht in ``test_forge.py``.
+# =============================================================================================
+
+
+def ordner_ohne_git(welt: Welt, *, inhalt: bool, name: str = "ordner") -> Path:
+    p = welt.tmp / name
+    p.mkdir()
+    if inhalt:
+        (p / "a.py").write_text("print('a')\n", encoding="utf-8")
+        (p / "daten").mkdir()
+        (p / "daten" / "b.csv").write_text("x;y\n1;2\n", encoding="utf-8")
+    return p.resolve()
+
+
+def test_poc_aw_leerer_ordner_ohne_git_fragt_nach_und_schreibt_nichts(welt):
+    p = ordner_ohne_git(welt, inhalt=False)
+    with pytest.raises(fg.PocEinrichten) as frage:
+        welt.modus.einschalten(str(p))
+    assert frage.value.auskunft == {"pfad": str(p), "leer": True, "dateien": 0, "mehr": False}
+    assert list(p.iterdir()) == [] and dateien(welt.config) == {}
+    assert welt.forge.status()["angeheftet"] is False and welt.forge.arbeitet() is False
+    assert welt.modus.status() == {"an": False} and welt.kindstarts == 0
+
+
+def test_poc_ax_leerer_ordner_wird_mit_bestaetigung_ein_poc(welt):
+    p = ordner_ohne_git(welt, inhalt=False)
+    welt.modus.einschalten(str(p), einrichten=True)
+    assert git(p, "log", "--format=%s") == "forge: new POC"
+    assert git(p, "show", "--name-only", "--format=", "HEAD") == "CLAUDE.md"
+    assert (p / "CLAUDE.md").read_text(encoding="utf-8") == fg.poc_regeln_standard() + "\n"
+    assert git(p, "status", "--porcelain") == "" and (p / ".forge" / "bestand.json").is_file()
+    s = welt.forge.status()
+    assert s["zustand"] == fg.BESTAETIGT and s["arbeit"] is None and Path(s["projekt"]) == p
+    assert s["bestandsbild"]["kann"] == "neu angelegt" and s["startbefehle"] == []
+    block = welt.modus.status()
+    assert block["an"] is True and block["zustand"] == fm.BEREIT and block["status"]["art"] == "bereit"
+    assert welt.kindstarts == 0  # 0 Agentenläufe
+    n = sende(welt, "ATTRAPPE AENDERE gruss.py: x")  # „Run“ ist sofort frei
+    assert n["zustand"] == fg.ERLEDIGT
+
+
+def test_poc_ay_ordner_mit_inhalt_nennt_die_zahl_der_dateien(welt):
+    p = ordner_ohne_git(welt, inhalt=True)
+    davor = dateien(p)
+    with pytest.raises(fg.PocEinrichten) as frage:
+        welt.modus.einschalten(str(p))
+    assert frage.value.auskunft == {"pfad": str(p), "leer": False, "dateien": 2, "mehr": False}
+    assert dateien(p) == davor and not (p / ".git").exists() and dateien(welt.config) == {}
+    assert welt.forge.status()["angeheftet"] is False and welt.modus.status() == {"an": False}
+
+
+def test_poc_az2_ordner_mit_inhalt_wird_eingerichtet_und_eingelesen(welt):
+    p = ordner_ohne_git(welt, inhalt=True)
+    welt.modus.einschalten(str(p), einrichten=True)
+    assert welt.forge.warte()
+    assert git(p, "log", "--format=%s") == "forge: new POC"  # genau ein Commit
+    assert sorted(git(p, "show", "--name-only", "--format=", "HEAD").splitlines()) == [
+        "CLAUDE.md",
+        "a.py",
+        "daten/b.csv",
+    ]
+    assert (p / "CLAUDE.md").read_text(encoding="utf-8") == fg.poc_regeln_standard() + "\n"
+    s = welt.forge.status()
+    assert s["zustand"] == fg.UNBESTAETIGT and s["zusammenfassung"] == "Attrappe"  # gewöhnliches Anheften
+    assert welt.kindstarts == 1  # das Einlesen - das Einrichten selbst lief ohne Agent
+    assert git(p, "status", "--porcelain") == "" and (p / ".forge" / "bestand.json").is_file()
+    assert ".forge" not in git(p, "ls-files")
+    assert welt.modus.status()["an"] is True and welt.modus.status()["status"]["art"] == "unbestaetigt"
+
+
+def test_poc_ba2_eigene_claude_md_bleibt_und_kommt_in_den_commit(welt):
+    p = ordner_ohne_git(welt, inhalt=True)
+    (p / "CLAUDE.md").write_text("EIGEN", encoding="utf-8")
+    with pytest.raises(fg.PocEinrichten) as frage:
+        welt.modus.einschalten(str(p))
+    assert frage.value.auskunft["dateien"] == 3
+    welt.modus.einschalten(str(p), einrichten=True)
+    assert welt.forge.warte()
+    assert (p / "CLAUDE.md").read_text(encoding="utf-8") == "EIGEN"
+    assert "CLAUDE.md" in git(p, "show", "--name-only", "--format=", "HEAD").splitlines()
+    assert git(p, "show", "HEAD:CLAUDE.md") == "EIGEN" and git(p, "status", "--porcelain") == ""
+    assert welt.forge.status()["zustand"] == fg.UNBESTAETIGT
+
+
+def test_poc_bb2_vorhandenes_git_repo_ohne_rueckfrage(welt):
+    p = welt.projekt()
+    kopf = git(p, "rev-parse", "HEAD")
+    for einrichten in (False, True):  # die Bestätigung ändert an einem Git-Repo nichts
+        welt.modus.einschalten(str(p), einrichten=einrichten)
+        assert welt.forge.warte()
+        assert welt.forge.status()["zustand"] == fg.UNBESTAETIGT and welt.modus.an
+        assert git(p, "rev-parse", "HEAD") == kopf and git(p, "log", "--format=%s") == "C0"  # kein neuer Commit
+        welt.forge.loesen()
+        welt.modus.nach_loesen()
+    assert (p / "CLAUDE.md").read_bytes() == (DATEN / "beispielprojekt" / "CLAUDE.md").read_bytes()
+
+
+@pytest.mark.parametrize("einrichten", [False, True])
+def test_poc_bc2_benutzerordner_wurzel_und_ordner_im_repo_werden_abgelehnt(welt, monkeypatch, einrichten):
+    heim = welt.tmp / "heim"
+    heim.mkdir()
+    (heim / "notiz.txt").write_text("x\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(heim))
+    assert Path.home() == heim
+    repo = welt.projekt()
+    (repo / "unter").mkdir()
+    davor = dateien(welt.tmp)
+    for ordner, grund in (
+        (heim, "Benutzerordner"),
+        (Path(heim.anchor), "Wurzel des Dateisystems"),
+        (repo / "unter", "nicht die Wurzel eines Git-Repos"),
+        (repo / ".git", "liegt in einem Git-Repo"),
+    ):
+        with pytest.raises(fg.ForgeFehler, match=grund) as fehler:
+            welt.modus.einschalten(str(ordner), einrichten=einrichten)
+        assert not isinstance(fehler.value, fg.PocEinrichten), ordner  # ohne Rückfrage
+        assert welt.forge.status()["angeheftet"] is False and welt.forge.arbeitet() is False
+    assert dateien(welt.tmp) == davor and not (heim / ".git").exists() and not (heim / "CLAUDE.md").exists()
+    assert welt.modus.status() == {"an": False} and welt.kindstarts == 0
+
+
+def _ohne_git_identitaet(welt: Welt, monkeypatch) -> None:
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(name)
+    rechner = welt.tmp / "gitconfig"
+    rechner.write_text("[user]\n\tuseConfigOnly = true\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(rechner))
+
+
+def test_poc_bd2_scheitert_der_commit_bleibt_nur_der_inhalt(welt, monkeypatch):
+    p = ordner_ohne_git(welt, inhalt=True)
+    davor = dateien(p)
+    _ohne_git_identitaet(welt, monkeypatch)
+    with pytest.raises(fg.ForgeFehler, match="ließ sich hier nicht einrichten") as fehler:
+        welt.modus.einschalten(str(p), einrichten=True)
+    assert "user" in str(fehler.value).lower()  # der Grund von Git
+    assert not (p / ".git").exists() and not (p / ".forge").exists() and not (p / "CLAUDE.md").exists()
+    assert dateien(p) == davor  # a.py und daten/b.csv unverändert da
+    assert welt.forge.status()["angeheftet"] is False and welt.forge.arbeitet() is False
+    assert welt.modus.status() == {"an": False} and dateien(welt.config) == {} and welt.kindstarts == 0
+    assert any(argv[5] == "commit" for argv in welt.forge.git_aufrufe)  # gescheitert ist wirklich der Commit
+
+
+def test_poc_be2_scheitert_der_commit_bleibt_die_eigene_claude_md(welt, monkeypatch):
+    p = ordner_ohne_git(welt, inhalt=True)
+    (p / "CLAUDE.md").write_text("EIGEN", encoding="utf-8")
+    davor = dateien(p)
+    _ohne_git_identitaet(welt, monkeypatch)
+    with pytest.raises(fg.ForgeFehler, match="ließ sich hier nicht einrichten"):
+        welt.modus.einschalten(str(p), einrichten=True)
+    assert dateien(p) == davor and (p / "CLAUDE.md").read_text(encoding="utf-8") == "EIGEN"
+    assert not (p / ".git").exists() and not (p / ".forge").exists()
+    assert welt.forge.status()["angeheftet"] is False
+
+
+def test_poc_bd2_leerer_ordner_bleibt_nach_fehlschlag_leer(welt, monkeypatch):
+    p = ordner_ohne_git(welt, inhalt=False)
+    _ohne_git_identitaet(welt, monkeypatch)
+    with pytest.raises(fg.ForgeFehler, match="ließ sich hier nicht einrichten"):
+        welt.modus.einschalten(str(p), einrichten=True)
+    assert p.is_dir() and list(p.iterdir()) == []  # der Ordner bleibt, sonst nichts
+    assert welt.forge.status()["angeheftet"] is False and dateien(welt.config) == {}
+
+
+def test_poc_bf2_ordner_nur_mit_ds_store_gilt_als_leer(welt):
+    p = ordner_ohne_git(welt, inhalt=False)
+    (p / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+    with pytest.raises(fg.PocEinrichten) as frage:
+        welt.modus.einschalten(str(p))
+    assert frage.value.auskunft == {"pfad": str(p), "leer": True, "dateien": 0, "mehr": False}
+    welt.modus.einschalten(str(p), einrichten=True)
+    assert git(p, "show", "--name-only", "--format=", "HEAD") == "CLAUDE.md"  # .DS_Store wird nicht committet
+    assert git(p, "log", "--format=%s") == "forge: new POC" and git(p, "status", "--porcelain") == ""
+    assert welt.forge.status()["zustand"] == fg.BESTAETIGT and welt.kindstarts == 0
+    assert (p / ".DS_Store").is_file()
+
+
+def test_poc_bg2_symlink_forge_nach_aussen_wird_abgelehnt(welt):
+    p = ordner_ohne_git(welt, inhalt=True)
+    aussen = welt.tmp / "aussen"
+    aussen.mkdir()
+    (aussen / "bestand.json").write_text("FREMD", encoding="utf-8")
+    try:
+        (p / ".forge").symlink_to(aussen, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolische Links sind hier nicht erlaubt")
+    davor = dateien(p)
+    with pytest.raises(fg.PocEinrichten) as frage:
+        welt.modus.einschalten(str(p))
+    assert frage.value.auskunft["dateien"] == 3  # die Verknüpfung zählt als eine Datei, Forge folgt ihr nicht
+    with pytest.raises(fg.ForgeFehler, match="kein gewöhnlicher Ordner"):
+        welt.modus.einschalten(str(p), einrichten=True)
+    assert (aussen / "bestand.json").read_text(encoding="utf-8") == "FREMD"
+    assert sorted(x.name for x in aussen.iterdir()) == ["bestand.json"]
+    assert not (p / ".git").exists() and not (p / "CLAUDE.md").exists() and (p / ".forge").is_symlink()
+    assert dateien(p) == davor and welt.forge.status()["angeheftet"] is False and welt.modus.status() == {"an": False}
+
+
+def test_poc_6a_zaehlt_bis_zehntausend_und_folgt_keinen_verknuepfungen(tmp_path, monkeypatch):
+    p = tmp_path / "viel"
+    (p / "unter").mkdir(parents=True)
+    for i in range(7):
+        (p / "unter" / f"d{i}.txt").write_text("x", encoding="utf-8")
+    aussen = tmp_path / "aussen"
+    aussen.mkdir()
+    for i in range(50):
+        (aussen / f"fremd{i}.txt").write_text("x", encoding="utf-8")
+    try:
+        (p / "link").symlink_to(aussen, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolische Links sind hier nicht erlaubt")
+    assert fg.poc_auskunft(p) == {"pfad": str(p), "leer": False, "dateien": 8, "mehr": False}  # 7 + die Verknüpfung
+    monkeypatch.setattr(fg, "POC_DATEIEN_MAX", 5)
+    assert fg.poc_auskunft(p) == {"pfad": str(p), "leer": False, "dateien": 5, "mehr": True}  # „mehr als …“
+    assert fg.POC_DATEIEN_MAX == 5 and "10_000" in Path(fg.__file__).read_text(encoding="utf-8")
+
+
+def test_poc_6a_anderes_projekt_erst_loesen_dann_rueckfrage(welt):
+    """Ist schon ein anderes Projekt angeheftet, kommt erst die Frage nach dem Lösen; die Rückfrage
+    „POC einrichten?“ löst noch nichts."""
+    a = welt.projekt()
+    welt.einschalten(a)
+    p = ordner_ohne_git(welt, inhalt=False)
+    with pytest.raises(fm.AnderesProjekt):
+        welt.modus.einschalten(str(p))
+    with pytest.raises(fg.PocEinrichten):
+        welt.modus.einschalten(str(p), loesen=True)
+    assert Path(welt.forge.projekt()) == a.resolve() and list(p.iterdir()) == []  # nichts gelöst, nichts geschrieben
+    welt.modus.einschalten(str(p), loesen=True, einrichten=True)
+    assert Path(welt.forge.projekt()) == p and welt.forge.status()["zustand"] == fg.BESTAETIGT
+
+
+def test_poc_6a_schalter_ueber_die_route(srv):
+    leer = srv.tmp / "leer"
+    leer.mkdir()
+    voll = srv.tmp / "voll"
+    voll.mkdir()
+    (voll / "a.py").write_text("print('a')\n", encoding="utf-8")
+    r = srv.post("/api/forge/modus", {"an": True, "projekt": str(leer)})
+    assert r.status_code == 409 and r.json()["frage"] == "poc_einrichten"
+    assert r.json()["poc"] == {"pfad": str(leer.resolve()), "leer": True, "dateien": 0, "mehr": False}
+    assert "POC einrichten" in r.json()["detail"] and list(leer.iterdir()) == []
+    assert srv.live()["forge_modus"] == {"an": False}
+    r = srv.post("/api/forge/modus", {"an": True, "projekt": str(leer), "einrichten": True})
+    assert r.status_code == 200 and r.json()["forge_modus"]["an"] is True  # am Schalter ist der Modus danach an
+    assert r.json()["forge_modus"]["status"]["art"] == "bereit" and srv.kindstarts == 0
+    assert srv.client.get("/api/forge/status").json()["zustand"] == "bestaetigt"
+    # Ordner mit Inhalt, während ein anderes Projekt angeheftet ist: beide Rückfragen nacheinander.
+    r = srv.post("/api/forge/modus", {"an": True, "projekt": str(voll)})
+    assert r.status_code == 409 and r.json()["frage"] == "loesen"
+    r = srv.post("/api/forge/modus", {"an": True, "projekt": str(voll), "loesen": True})
+    assert r.status_code == 409 and r.json()["frage"] == "poc_einrichten" and r.json()["poc"]["dateien"] == 1
+    assert Path(srv.client.get("/api/forge/status").json()["projekt"]) == leer.resolve()  # noch nichts gelöst
+    r = srv.post("/api/forge/modus", {"an": True, "projekt": str(voll), "loesen": True, "einrichten": True})
+    assert r.status_code == 200 and srv.forge.warte()
+    assert srv.client.get("/api/forge/status").json()["zustand"] == "unbestaetigt" and srv.kindstarts == 1
+    assert git(voll, "log", "--format=%s") == "forge: new POC"
+
+
+def test_poc_6a_karte_fragt_vor_dem_einrichten_nach():
+    """Kriterium 6a: Struktur und Verdrahtung der Rückfrage am Schalter (ohne Browser)."""
+    js = _text("js/forge-modus.js")
+    assert "err.data.frage === 'poc_einrichten'" in js
+    assert "askConfirm({ title: tr('POC einrichten'), text: frage, ok: tr('POC einrichten') })" in js
+    assert "return post('/api/forge/modus', { ...body, einrichten: true });" in js  # erst das Ja sendet die Bestätigung
+    assert (
+        "tr('Der Ordner ist leer.')" in js
+        and "tr('{n} Dateien kommen in den ersten Commit.', { n: poc.dateien })" in js
+    )
+    assert "tr('Mehr als 10.000 Dateien kommen in den ersten Commit.')" in js
+    assert "if (!antwort) return;" in js  # abgebrochen: der Schalter bleibt aus
+    # ausgekoppelt zweistufig wie der Projektwechsel
+    assert "wechsel = { ordner: body.projekt, bis: Date.now() + 15000, einrichten: true };" in js
+    assert '<button class="secondary" type="button" id="confirmCancel">Abbrechen</button>' in _text("index.html")
