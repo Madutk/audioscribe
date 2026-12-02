@@ -118,9 +118,9 @@ Z_LAEUFT = "laeuft"  # ein Startbefehl läuft
 Z_BEENDET = "beendet"  # ein Startbefehl ist zu Ende: der Exit-Code
 Z_ERGEBNIS = "ergebnis"
 
-# In diesen Zuständen gehen die Hinweise (Einlesen läuft, kein Bestandsbild, Startbefehle nicht
-# bestätigt) dem Status des Zustands vor (Kriterium 16). In den übrigen steht der Text des Zustands
-# aus der Tabelle von Kriterium 14 (Laufzeit und Schrittzahl vorn, Kriterium 19).
+# Nur in diesen Zuständen zeigt die Statuszeile die Hinweise (Einlesen läuft, kein Bestandsbild,
+# Startbefehle nicht bestätigt); in den übrigen steht der Text des Zustands (Kriterium 16). Die
+# Rangfolge je Zustand steht in ``ForgeModus._zeile``.
 HINWEIS_VOR_STATUS: tuple[str, ...] = (BEREIT, VORSCHAU)
 
 MENUE: tuple[str, ...] = ("fenster", "einlesen", "regeln", "wechseln")  # Kriterium 17: genau vier
@@ -291,6 +291,9 @@ class ForgeModus:
         # REQ-22, Kriterium 16: der Grund der zuletzt abgelehnten Aktion der Zeile (oder die Meldung
         # „Im Diktat wurde nichts mitgeschrieben.“) - steht im Statustext bis zur nächsten Aktion.
         self._notiz: str | None = None
+        # Ist dieser Grund zugleich der Sperrgrund eines Knopfs, verschwindet er, sobald der Knopf
+        # nicht mehr gesperrt ist.
+        self._notiz_sperrgrund = False
         self._annahmen = 0  # Zahl der Annahmen in der Antwort des letzten Builds (Kriterium 15)
         self._threads: list[threading.Thread] = []
 
@@ -904,6 +907,8 @@ class ForgeModus:
             assert uhr is not None  # noqa: S101 - Typ-Verengung: ohne Uhr ist „Diktieren“ gesperrt
             self._zustand = DIKTAT
             self._seit = time.time()
+            # Die Meldung eines früheren Diktats ohne Zeile verdrängt die Laufzeit nie (Kriterium 6).
+            self._notiz, self._notiz_sperrgrund = None, False
             self._basis = None
             self._abgewaehlt.clear()
             self._grund = None
@@ -1165,9 +1170,13 @@ class ForgeModus:
 
     def _zeile(self, block: dict, kurz: dict, notiz: str | None) -> dict:
         """Der **eine** Statustext der Zeile samt Art und wahlweisem Verweis (Kriterien 14 bis 16).
-        Rangfolge: der Grund einer abgelehnten Aktion (bis zur nächsten Aktion) - dann, in ``bereit``
-        und ``vorschau``, die Hinweise in der Reihenfolge aus REQ-18, Kriterium 34 (Einlesen läuft,
-        kein Bestandsbild, Startbefehle nicht bestätigt) - dann der Status des Zustands."""
+        Vor allem anderen steht der Grund einer abgelehnten Aktion (bis zur nächsten Aktion). In
+        ``diktat``, ``analysiert``, ``baut`` und ``klaerung`` steht sonst der Status des Zustands. In
+        der Vorschau gehen ihm die Hinweise vor (Einlesen läuft, kein Bestandsbild, Startbefehle
+        nicht bestätigt). In ``bereit`` gilt: Einlesen läuft - ein laufender Startbefehl (danach
+        sein Exit-Code) - das Ergebnis eines Builds - kein Bestandsbild - Startbefehle nicht
+        bestätigt - „bereit“. Ein Dauerhinweis verdeckt also nie „gebaut“, „gescheitert“ oder
+        „läuft seit“."""
         zustand, status, jetzt = block["zustand"], block["status"], block["jetzt"]
         hinweis = block["hinweis"] or (status["art"] if status["art"] in _HINWEISE else None)
         einlesen_laeuft = hinweis == ART_EINLESEN
@@ -1175,9 +1184,7 @@ class ForgeModus:
         def zeile(text: str, art: str, verweis: str | None = None, *, balken: bool = False) -> dict:
             return {"text": text, "art": art, "verweis": verweis, "balken": balken or einlesen_laeuft}
 
-        if notiz:
-            return zeile(notiz, Z_GRUND)
-        if hinweis is not None and zustand in HINWEIS_VOR_STATUS:
+        def zeile_des_hinweises() -> dict:
             if hinweis == ART_EINLESEN:
                 text = tr("liest Projekt ein … {dauer}", dauer=_m_ss(jetzt - (kurz["arbeit_seit"] or jetzt)))
                 return zeile(
@@ -1186,6 +1193,13 @@ class ForgeModus:
             if hinweis == ART_KEIN_BESTANDSBILD:
                 return zeile(tr("kein Bestandsbild"), ART_KEIN_BESTANDSBILD, VERWEIS_EINLESEN)
             return zeile(tr("Startbefehle nicht bestätigt"), ART_UNBESTAETIGT, VERWEIS_STARTBEFEHLE)
+
+        if notiz:
+            return zeile(notiz, Z_GRUND)
+        if zustand not in HINWEIS_VOR_STATUS:
+            hinweis = None
+        if hinweis is not None and (zustand == VORSCHAU or hinweis == ART_EINLESEN):
+            return zeile_des_hinweises()
         if zustand == DIKTAT:
             diktat = block["diktat"] or {}
             return zeile(tr("Diktat läuft seit {dauer}", dauer=_m_ss(diktat.get("dauer_s"))), Z_DIKTAT)
@@ -1231,6 +1245,8 @@ class ForgeModus:
             return zeile(tr("Exit-Code {code}", code=play.get("exit_code")), Z_BEENDET)
         if status.get("ergebnis"):
             return zeile(self._ergebnis_text(status["ergebnis"]), Z_ERGEBNIS)
+        if hinweis is not None:
+            return zeile_des_hinweises()  # kein Bestandsbild, dann Startbefehle nicht bestätigt
         return zeile(tr("bereit"), ART_BEREIT)
 
     def _knoepfe(self, block: dict, diktieren_gesperrt: str | None) -> tuple[dict, str | None]:
@@ -1291,13 +1307,25 @@ class ForgeModus:
         ab, steht ihr Grund im Statustext - bis zur nächsten Aktion (Kriterium 16)."""
         with self._lock:
             self._notiz = None
+            self._notiz_sperrgrund = False
         try:
             return tu()
         except ForgeFehler as exc:
             if not isinstance(exc, (AnderesProjekt, PocEinrichten)):  # das sind Rückfragen, keine Ablehnungen
                 with self._lock:
                     self._notiz = str(exc)
+                    self._notiz_sperrgrund = str(exc) in self._sperrgruende()
             raise
+
+    @staticmethod
+    def _sperrgruende() -> tuple[str, ...]:
+        """Gründe, aus denen ein Knopf der Zeile gesperrt sein kann (``knoepfe.gesperrt``)."""
+        return (
+            tr("Das Diktat wird noch mitgeschrieben – „Run“ geht in wenigen Sekunden."),
+            tr("Das Paket ist leer."),
+            tr("„Diktieren“ geht nur in einer laufenden Sitzung."),
+            tr("Das Abspielen ist angehalten – „Diktieren“ geht erst, wenn es weiterläuft."),
+        )
 
     def _play_fuer_die_zeile(self) -> dict | None:
         play = self.forge.play_kurz()
@@ -1365,9 +1393,19 @@ class ForgeModus:
         block["mitschrift"] = self.speicher.wird_mitgeschrieben()
         # Wer in der Vorschau oder in der Klärung „Run“ abgelehnt bekam, liest den Grund in der Zeile.
         # Ebenso in ``bereit``, warum die letzte Analyse scheiterte: Ein Grund geht den Hinweisen vor.
+        block["knoepfe"], block["inhalt"] = self._knoepfe(block, self._diktieren_gesperrt(uhr, stand))
+        # Ein Grund, der zugleich Sperrgrund eines Knopfs ist, verschwindet mit der Sperre (Kriterium 16).
+        gesperrt = set(block["knoepfe"]["gesperrt"].values())
+        sperrgruende = self._sperrgruende()
+        with self._lock:
+            if self._notiz is not None and self._notiz_sperrgrund and self._notiz not in gesperrt:
+                self._notiz, self._notiz_sperrgrund = None, False
+            if self._grund in sperrgruende and self._grund not in gesperrt:
+                self._grund = None
+            notiz, grund = self._notiz, self._grund
+        block["grund"] = grund
         vorrang = notiz or (grund if zustand in (VORSCHAU, KLAERUNG) else None)
         block["zeile"] = self._zeile(block, kurz, vorrang or (status.get("grund") if zustand == BEREIT else None))
-        block["knoepfe"], block["inhalt"] = self._knoepfe(block, self._diktieren_gesperrt(uhr, stand))
         block["menue"] = self._menue(kurz)
         return block
 

@@ -153,6 +153,9 @@ class _Diktat:
     # Zeilen der Mikrofonspur, die während des laufenden Diktats eingetroffen sind: So fällt keine
     # aus dem Block, die genau im Augenblick von „Diktat beenden“ ankommt.
     eingang: list[dict] = field(default_factory=list)
+    # Nach diesem Diktat hat schon ein weiteres begonnen: Bleibt es ohne Zeile, entfällt die
+    # Meldung „Im Diktat wurde nichts mitgeschrieben.“ (Kriterium 6).
+    stumm: bool = False
 
 
 def _diktat_zeile(segment: dict) -> DiktatZeile:
@@ -554,7 +557,7 @@ class Speicher:
         if diktat.fertig:
             return
         diktat.fertig = True
-        if diktat.block is None:
+        if diktat.block is None and not diktat.stumm:
             self._diktat_leer = True  # Kriterium 6: nichts gesagt, oder nur die andere Spur
 
     @staticmethod
@@ -564,6 +567,11 @@ class Speicher:
     def beginne_diktat(self, uhr: float) -> None:
         """„Diktieren“: Die Spanne beginnt zu dieser Zeit der Sitzungsuhr."""
         with self._lock:
+            # Die Meldung eines früheren Diktats ohne Zeile entfällt, sobald ein weiteres beginnt -
+            # auch wenn dessen Frist erst später abläuft oder schon unbemerkt abgelaufen ist.
+            for frueher in self._diktate:
+                frueher.stumm = True
+            self._diktat_leer = False
             self._diktat = _Diktat(von=float(uhr))
 
     def verwirf_diktat(self) -> None:
@@ -628,6 +636,10 @@ class Speicher:
                 # Das Diktat läuft: Die Zeile wird beim Ende Teil des Blocks - auch wenn sie eintrifft,
                 # nachdem das Ende die Segmente der Sitzung schon kopiert hat.
                 self._diktat.eingang.append(dict(segment))
+                # Für jedes frühere Diktat ist sie eine spätere Zeile der Mikrofonspur: Dort rückt
+                # nichts mehr nach.
+                for frueher in self._diktate:
+                    self._schliesse(frueher)
                 return
             for diktat in self._diktate:
                 assert diktat.bis is not None  # noqa: S101 - Typ-Verengung: nur beendete Diktate
@@ -648,8 +660,9 @@ class Speicher:
                     block.zeilen.sort(key=lambda z: (z.t, z.segment_id))
                     self._diktiert.add(segment_id)
                 else:
-                    # Der Block ist schon gestrichen: Die Zeile gilt als diktiert, kommt aber nicht zurück.
-                    self._diktiert.add(segment_id)
+                    # Der Block ist schon gestrichen: Die Zeile bildet einen eigenen offenen Block -
+                    # still verworfen wird keine (Kriterium 5). Was gestrichen ist, bleibt gestrichen.
+                    diktat.block = self._neuer_block(diktat, [_diktat_zeile(segment)]).nr
                 return
 
     def schliesse_diktate(self, uhr: float | None, *, aufnahme_laeuft: bool) -> None:

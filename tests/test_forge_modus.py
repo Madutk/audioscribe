@@ -4533,12 +4533,16 @@ class DiktatWelt:
     """Forge-Modus an, eine Sitzung mit gestellter Uhr und stiller KI; die Zeilen treffen ein, wann der
     Test es sagt. Kein Fenster schließt von selbst (außer der Test verlangt es mit ``fenster``)."""
 
-    def __init__(self, welt: Welt, *, poc: bool = True, ki=None, **felder) -> None:
+    def __init__(self, welt: Welt, *, poc: bool | None = True, ki=None, **felder) -> None:
+        """``poc=None``: Der Test hat schon angeheftet und den Modus eingeschaltet."""
         self.welt = welt
-        self.projekt = lege_poc_an(welt) if poc else welt.projekt()
-        if poc:
+        if poc is None:
+            self.projekt = Path(welt.forge.projekt())
+        elif poc:
+            self.projekt = lege_poc_an(welt)
             welt.modus.einschalten(str(self.projekt))
         else:
+            self.projekt = welt.projekt()
             welt.einschalten(self.projekt)
         self.ki = ki if ki is not None else _StilleKi()
         self.sitzung = welt.starte_sitzung(ki=self.ki, **{"fenster_max_segmente": 100, **felder})
@@ -5605,3 +5609,196 @@ def test_z16_grund_ueber_die_routen(srv):
     }
     assert srv.post("/api/forge/build/zurueck").status_code == 200  # die nächste Aktion
     assert srv.live()["forge_modus"]["zeile"]["text"] == "bereit"
+
+
+# --- Nachtrag 3 zu WP-22: Rangfolge in ``bereit``, Sperrgrund, späte Zeile, zwei Diktate (Z17-Z22, D27-D29) ---
+
+
+def test_z17_ergebnis_geht_in_bereit_dem_hinweis_unbestaetigt_vor(welt):
+    welt.ersatz_kind(_kind_zwei_dateien(0))
+    d = DiktatWelt(welt, poc=False)
+    d.kommt(3, bei=30)
+    d.kommt(8, bei=80)
+    d.modus.run(d.diktat(18, 50)["paket"]["fassung"])
+    assert welt.forge.warte()
+    welt.forge.aendern(None, [])  # danach sind die Startbefehle wieder unbestätigt
+    assert welt.forge.warte()
+    stand = d.modus.status()
+    assert stand["zustand"] == fm.BEREIT and stand["hinweis"] == "unbestaetigt"
+    assert stand["zeile"] == {"text": "gebaut · 2 Dateien", "art": fm.Z_ERGEBNIS, "verweis": None, "balken": False}
+    # nach „Build“ in der Vorschau geht der Hinweis wieder vor
+    d.kommt(7, bei=85)
+    stand = welt.vorschau()
+    assert stand["zustand"] == fm.VORSCHAU
+    assert stand["zeile"] == {
+        "text": "Startbefehle nicht bestätigt",
+        "art": "unbestaetigt",
+        "verweis": fm.VERWEIS_STARTBEFEHLE,
+        "balken": False,
+    }
+
+
+def test_z18_gescheitert_geht_in_bereit_dem_hinweis_kein_bestandsbild_vor(welt):
+    welt.altes_anheften(welt.projekt())
+    d = DiktatWelt(welt, poc=None)
+    assert d.modus.status()["zeile"]["text"] == "kein Bestandsbild"
+    d.kommt(3, bei=30, text="Bitte ATTRAPPE SCHEITERE gruss.py bauen.")
+    d.kommt(8, bei=80)
+    nid = d.modus.run(d.diktat(18, 50)["paket"]["fassung"])
+    assert welt.forge.warte() and welt.forge.nachricht(nid)["zustand"] == fg.GESCHEITERT
+    stand = d.modus.status()
+    assert stand["zustand"] == fm.BEREIT and stand["hinweis"] == "kein_bestandsbild"
+    assert stand["zeile"]["art"] == fm.Z_ERGEBNIS and stand["zeile"]["verweis"] is None
+    assert (
+        stand["zeile"]["text"].startswith("gescheitert: ")
+        and "Attrappe scheitert wie verlangt." in stand["zeile"]["text"]
+    )
+
+
+def test_z19_laufender_startbefehl_geht_dem_hinweis_kein_bestandsbild_vor(welt):
+    welt.altes_anheften(welt.projekt())
+    welt.forge.aendern(None, [{"befehl": START_LANG, "fundstelle": "", "adresse": "http://127.0.0.1:8123"}])
+    welt.forge.bestaetigen()
+    stand = welt.modus.status()
+    assert stand["zeile"]["text"] == "kein Bestandsbild" and stand["start"]["befehl"] == START_LANG
+    welt.modus.starte(START_LANG)
+    try:
+        stand = welt.modus.status()
+        assert stand["zustand"] == fm.BEREIT and stand["play"]["laeuft"] is True
+        assert (stand["status"]["art"], stand["hinweis"]) in (
+            ("kein_bestandsbild", None),
+            ("bereit", "kein_bestandsbild"),
+        )
+        assert stand["zeile"]["art"] == fm.Z_LAEUFT and stand["zeile"]["verweis"] is None
+        assert __import__("re").fullmatch(r"läuft seit 0:0\d · http://127\.0\.0\.1:8123", stand["zeile"]["text"])
+    finally:
+        welt.forge.play_stop()
+        assert play_beendet(welt)
+
+
+def test_z20_einlesen_laeuft_geht_in_bereit_dem_ergebnis_vor(welt, monkeypatch):
+    d = DiktatWelt(welt)
+    d.kommt(3, bei=30)
+    d.kommt(8, bei=80)
+    d.modus.run(d.diktat(18, 50)["paket"]["fassung"])
+    assert welt.forge.warte()
+    assert d.modus.status()["zeile"]["text"] == "gebaut · 1 Datei"
+    monkeypatch.setenv("AUDIOSCRIBE_FORGE_ATTRAPPE_EINLESEN_S", "1.5")
+    welt.forge.neu_einlesen()
+    stand = d.modus.status()
+    assert stand["zustand"] == fm.BEREIT and stand["status"]["ergebnis"]["zustand"] == "erledigt"
+    assert stand["zeile"]["art"] == "einlesen" and stand["zeile"]["text"].startswith("liest Projekt ein … 0:0")
+    assert welt.forge.warte()
+
+
+def test_z21_sperrgrund_verschwindet_mit_der_sperre(welt):
+    d = DiktatWelt(welt)
+    d.kommt(1, 2, 3, 4, bei=30)
+    d.kommt(5, bei=40)
+    stand = d.diktat(18, 50)
+    with pytest.raises(fg.ForgeFehler) as exc:
+        d.modus.aktion(lambda: d.modus.run(stand["paket"]["fassung"]))
+    grund = str(exc.value)
+    stand = d.modus.status()
+    assert stand["zeile"] == {"text": grund, "art": fm.Z_GRUND, "verweis": None, "balken": False}
+    assert stand["knoepfe"]["gesperrt"] == {fm.K_RUN: grund} and stand["grund"] == grund
+    d.kommt(8)  # das Mitschreiben endet - keine Aktion dazwischen
+    stand = d.modus.status()
+    assert stand["mitschrift"] is False and stand["knoepfe"]["gesperrt"] == {} and stand["grund"] is None
+    assert stand["zeile"]["text"] == "1 Diktat · hört weiter zu" and stand["zeile"]["art"] == fm.Z_VORSCHAU
+    assert d.modus.status()["zeile"]["text"] == "1 Diktat · hört weiter zu"
+
+
+def test_z22_grund_der_kein_sperrgrund_ist_bleibt_bis_zur_naechsten_aktion(welt):
+    d = DiktatWelt(welt)
+    d.kommt(1, 2, 3, 4, 5, 6, 7, 8, bei=80)
+    stand = d.diktat(18, 50)
+    assert stand["knoepfe"]["gesperrt"] == {}
+    with pytest.raises(fm.Veraltet) as exc:
+        d.modus.aktion(lambda: d.modus.run(stand["paket"]["fassung"] + 7))
+    grund = str(exc.value)
+    for _ in range(3):  # kein Knopf ist gesperrt - der Grund bleibt trotzdem
+        jetzt = d.modus.status()
+        assert jetzt["knoepfe"]["gesperrt"] == {} and jetzt["zeile"]["text"] == grund
+    d.modus.aktion(d.modus.zurueck)  # die nächste Aktion
+    assert d.modus.status()["zeile"]["text"] == "bereit"
+
+
+def test_d27_spaete_zeile_nach_gestrichenem_block_wird_ein_eigener_block(welt):
+    d = DiktatWelt(welt)
+    d.kommt(1, 2, 3, 4, bei=30)
+    d.kommt(5, bei=40)
+    d.diktat(18, 50)
+    d.uhr.t = 52
+    d.modus.streiche_block("D1")
+    assert d.bloecke() == [("D1", wm.GESTRICHEN, [3, 5])]
+    d.kommt(6, bei=55)
+    assert d.bloecke() == [("D1", wm.GESTRICHEN, [3, 5]), ("D2", wm.OFFEN, [6])]
+    stand = d.modus.status()
+    assert [(b["kennung"], [z["segment_id"] for z in b["zeilen"]]) for b in stand["paket"]["bloecke"]] == [("D2", [6])]
+    # 3 und 5 bleiben gestrichen und kommen über „Build“ nicht zurück
+    d.kommt(7, 8, bei=80)
+    d.modus.zurueck()
+    welt.vorschau()
+    (auftrag,) = [a for a in d.ki.aufrufe if a.kontext["art"] == analyse_modul.ART]
+    assert [s["id"] for s in auftrag.kontext["segmente"]] == [1, 2, 4, 7, 8]
+    assert d.bloecke() == [("D1", wm.GESTRICHEN, [3, 5]), ("D2", wm.OFFEN, [6])]
+
+
+def test_d28_frist_laeuft_zwischen_zwei_abrufen_ab_die_meldung_entfaellt(welt):
+    d = DiktatWelt(welt)
+    d.kommt(1, 2, 3, bei=25)
+    d.uhr.t = 26
+    d.modus.aktion(d.modus.diktat_start)
+    d.kommt(4, bei=29)
+    d.uhr.t = 30
+    d.modus.aktion(d.modus.diktat_ende)
+    assert d.modus.status()["mitschrift"] is True  # Status abgerufen, die Frist läuft noch
+    d.uhr.t = 51  # die Frist ist um - ohne weiteren Abruf
+    d.modus.aktion(d.modus.diktat_start)
+    stand = d.modus.status()
+    assert stand["zustand"] == fm.DIKTAT and stand["zeile"]["text"] == "Diktat läuft seit 0:00"
+    # die Meldung erscheint auch später nicht
+    d.kommt(9, bei=58, track="mic", speaker="Ich", start=55.0, end=57.0, text="Noch ein Export als PDF.")
+    d.uhr.t = 60
+    assert d.modus.status()["zeile"]["text"] == "Diktat läuft seit 0:09"
+    d.modus.aktion(d.modus.diktat_ende)
+    d.uhr.t = 90
+    for _ in range(2):
+        stand = d.modus.status()
+        assert "nichts mitgeschrieben" not in stand["zeile"]["text"] and stand["mitschrift"] is False
+    assert d.bloecke() == [("D1", wm.OFFEN, [9])]
+
+
+def test_d28_meldung_entfaellt_auch_wenn_die_frist_erst_nach_dem_zweiten_diktat_ablaeuft(welt):
+    d = DiktatWelt(welt)
+    d.kommt(1, 2, 3, bei=25)
+    d.diktat(26, 30)  # ohne Zeile
+    d.diktat(35, 40)  # ein weiteres Diktat hat begonnen, bevor die Frist des ersten um ist
+    d.kommt(9, bei=42, track="mic", speaker="Ich", start=37.0, end=39.0, text="Noch ein Export als PDF.")
+    assert d.bloecke() == [("D1", wm.OFFEN, [9])]
+    d.uhr.t = 51  # jetzt ist die Frist des ersten um
+    for _ in range(2):
+        stand = d.modus.status()
+        assert stand["zustand"] == fm.VORSCHAU and "nichts mitgeschrieben" not in stand["zeile"]["text"]
+
+
+def test_d29_mikrofonzeile_im_zweiten_diktat_beendet_das_mitschreiben_des_ersten(welt):
+    d = DiktatWelt(welt)
+    d.kommt(1, 2, bei=15)
+    d.uhr.t = 18
+    d.modus.diktat_start()
+    d.kommt(3, bei=25)
+    d.uhr.t = 30
+    d.modus.diktat_ende()
+    assert welt.speicher.mitschrift_bloecke() == {"D1"}
+    d.uhr.t = 32
+    d.modus.diktat_start()
+    assert welt.speicher.wird_mitgeschrieben() is True
+    d.kommt(5, bei=36)  # mic, Beginn 34: eine spätere Zeile der Mikrofonspur
+    assert welt.speicher.wird_mitgeschrieben() is False and welt.speicher.mitschrift_bloecke() == set()
+    assert d.modus.status()["mitschrift"] is False  # bei Uhr 36 - nicht erst bei 50
+    assert d.bloecke() == [("D1", wm.OFFEN, [3])]
+    d.uhr.t = 40
+    d.modus.diktat_ende()
+    assert d.bloecke() == [("D1", wm.OFFEN, [3]), ("D2", wm.OFFEN, [5])]  # Zeile 5 gehört zum zweiten Diktat
