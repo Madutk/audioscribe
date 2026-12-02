@@ -331,8 +331,12 @@ function zeichneStart(f, zeigen) {
   // Nach dem Ende: die Ausgabe - solange die Zeile noch den Befehl zeigt, zu dem sie gehoert.
   const beendet = !laeuft && !!p && p.befehl === gezeigterBefehl;
   const zeilen = (laeuft || beendet) ? (p.zeilen || []) : [];
-  $('sfForgeAusgabe').hidden = zeilen.length === 0;
-  $('sfForgeAusgabe').textContent = zeilen.join('\n');
+  const ausgabe = $('sfForgeAusgabe');
+  ausgabe.hidden = zeilen.length === 0;
+  ausgabe.textContent = zeilen.join('\n');
+  // Die Ausgabe zeigt ihr Ende (REQ-21, Kriterium 12g): nach jedem Zeichnen am unteren Rand - die letzte Zeile, bei
+  // einem Abbruch die Fehlermeldung, ist ohne Scrollen zu lesen. Erst nach dem Einblenden: versteckt gibt es keine Hoehe.
+  ausgabe.scrollTop = ausgabe.scrollHeight;
   return sperre.gesperrt;
 }
 

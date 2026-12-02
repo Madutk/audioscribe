@@ -32,7 +32,12 @@ Startbefehle selbst starten („Play“).
 * **Der Agent läuft je Lauf als eigener Kindprozess** (``audioscribe forge-agent``); den Auftrag
   bekommt er als JSON-Zeile auf stdin. Folgenachrichten setzen dieselbe Claude-Sitzung fort.
 * **„Play“** startet eine Befehlszeile des Moderators über die Shell im Projektordner; die
-  Ausgabe bleibt im Speicher (letzte 2.000 Zeilen) und geht an keinen KI-Dienst.
+  Ausgabe bleibt im Speicher (letzte 2.000 Zeilen) und geht an keinen KI-Dienst. Solange ein
+  Startbefehl läuft, steht in ``<config_dir>/forge/play.json`` (atomar) seine Prozessnummer, die
+  Startzeit des Prozesses und die Befehlszeile; der nächste Start des Servers beendet damit einen
+  übrig gebliebenen Startbefehl - nur bei gleicher Nummer **und** gleicher Startzeit (REQ-21,
+  Kriterium 12e). Hat ein Startbefehl eine Adresse und nimmt ihr Port schon Verbindungen an,
+  startet er nicht (Kriterium 12f).
 * **Die Aufnahme hat Vorrang:** kein gemeinsamer Zustand und keine gemeinsame Sperre mit dem
   ``LiveRunner``. Agentenläufe und alles, was nach dem Start einer Aktion geschieht (Commit,
   Zurücksetzen, Zurücknehmen), laufen in eigenen Threads; jeder Git-Aufruf hat eine Zeitgrenze.
@@ -49,6 +54,8 @@ import json
 import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -100,6 +107,9 @@ ARBEIT_AUFRAEUMEN = "aufraeumen"
 ARBEIT_ANLEGEN = "anlegen"  # „Neues POC“ (REQ-21)
 
 DATEI = "forge.json"
+PLAY_DATEI = "play.json"  # der laufende Startbefehl: Prozessnummer, Startzeit, Befehlszeile (REQ-21, Kriterium 12e)
+PORT_GRENZE_S = 0.5  # Zeitgrenze des einen Verbindungsversuchs vor „Play“ und „Starten“ (Kriterium 12f)
+PLAY_ENDE_GRENZE_S = 10.0  # so lange wartet das Aufräumen beim Start auf das Ende, wie „Stop“ (``runner._terminate``)
 # Das Aufgehobene (REQ-18) liegt seit REQ-21 im Projekt: ``<Projekt>/.forge/bestand.json``.
 FORGE_ORDNER = ".forge"
 AUSSCHLUSS_ZEILE = ".forge/"  # die eine Zeile in ``info/exclude`` des Repos
@@ -159,6 +169,7 @@ _ARTEN = (
 _ATTRAPPE_ENV = "AUDIOSCRIBE_FORGE_AGENT"
 
 _ADRESSE_RE = re.compile(r"^http://127\.0\.0\.1:\d{1,5}(/\S*)?$")
+_ADRESSE_PORT_RE = re.compile(r"^http://127\.0\.0\.1:(\d{1,5})(?:/|$)")
 _POC_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,60}")  # G6
 _PLAY_OHNE = frozenset({"UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"})
 _GIT_OHNE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
@@ -673,6 +684,9 @@ class Forge:
         self._play: dict = {"befehl": "", "adresse": "", "exit_code": None, "gestartet": None, "seit": None}
         self._play_log: deque[str] = deque(maxlen=PLAY_ZEILEN)
         self._play_dropped = 0
+        self._play_datei: dict | None = None  # Inhalt von ``play.json``, solange sie steht
+        if starten:
+            self._raeume_play_auf()
         self._laden(starten)
 
     # --- Persistenz -------------------------------------------------------------------------
@@ -680,6 +694,51 @@ class Forge:
     @property
     def datei(self) -> Path:
         return self.basis / DATEI
+
+    @property
+    def play_datei(self) -> Path:
+        return self.basis / PLAY_DATEI
+
+    def _raeume_play_auf(self) -> None:
+        """Beim Start des Servers (REQ-21, Kriterium 12e): Nennt ``play.json`` einen Prozess, der mit
+        derselben Nummer **und** derselben Startzeit noch lebt, wird seine Prozessgruppe beendet wie
+        bei „Stop“. In jedem Fall verschwindet die Datei - auch eine unlesbare; dann wird nichts
+        beendet."""
+        pfad = self.play_datei
+        try:
+            daten = json.loads(pfad.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            daten = None
+        if isinstance(daten, dict):
+            pid, startzeit = daten.get("pid"), daten.get("startzeit")
+            if type(pid) is int and isinstance(startzeit, str) and startzeit:
+                _beende_startbefehl(pid, startzeit)
+        with contextlib.suppress(OSError):
+            pfad.unlink()
+        with contextlib.suppress(OSError):
+            self.basis.rmdir()  # nur, wenn dort sonst nichts liegt (kein Anheften)
+
+    def _schreibe_play_datei(self) -> None:
+        """Aufrufer hält den Lock. Scheitert das Schreiben, läuft der Startbefehl trotzdem."""
+        if self._play_datei is None:
+            return
+        with contextlib.suppress(OSError):
+            self.basis.mkdir(parents=True, exist_ok=True)
+            _atomar(self.play_datei, json.dumps(self._play_datei, ensure_ascii=False, indent=2) + "\n")
+
+    def _loesche_play_datei(self, pid: int) -> None:
+        """Aufrufer hält den Lock. Der Startbefehl mit dieser Prozessnummer ist zu Ende."""
+        if self._play_datei is None or self._play_datei.get("pid") != pid:
+            return
+        self._play_datei = None
+        with contextlib.suppress(OSError):
+            self.play_datei.unlink()
+        if self._stand is None:
+            # Nach „Lösen“ bei laufendem Startbefehl stand der Ordner nur noch für diese Datei.
+            with contextlib.suppress(OSError):
+                self.basis.rmdir()
 
     def _speichern(self) -> None:
         """Aufrufer hält den Lock (oder ist der Konstruktor)."""
@@ -713,6 +772,8 @@ class Forge:
         self._bilder_gespraech.clear()
         self._gespraech_offen = False
         shutil.rmtree(self.basis, ignore_errors=True)
+        # Ein Startbefehl, der noch läuft (gleich gestoppt wird), bleibt bis zu seinem Ende vermerkt.
+        self._schreibe_play_datei()
 
     def _laden(self, starten: bool) -> None:
         try:
@@ -2300,7 +2361,8 @@ class Forge:
     # --- Play -------------------------------------------------------------------------------
 
     def play(self, befehl: str, index: int | None = None) -> None:
-        """Eine Befehlszeile des Moderators im Projektordner starten."""
+        """Eine Befehlszeile des Moderators im Projektordner starten. Hat der Startbefehl eine Adresse
+        und nimmt ihr Port schon Verbindungen an, startet nichts (REQ-21, Kriterium 12f)."""
         zeile = (befehl or "").strip()
         with self._lock:
             stand = self._stand
@@ -2313,6 +2375,7 @@ class Forge:
             adresse = ""
             if index is not None and 0 <= index < len(stand.startbefehle):
                 adresse = stand.startbefehle[index].get("adresse") or ""
+            _pruefe_port(adresse)
             try:
                 proc = subprocess.Popen(  # noqa: S602 - die Zeile schreibt und startet nur der Moderator („Play“); sie kommt nie vom Agenten und nie ungesehen aus einer Datei. Dokumentierte Startwege enthalten &&, Umleitungen und vorangestellte Variablen (REQ-17, Kriterium 21)
                     zeile,
@@ -2341,6 +2404,9 @@ class Forge:
             }
             self._play_log.clear()
             self._play_dropped = 0
+            # REQ-21, Kriterium 12e: Endet der Server, ohne den Befehl zu beenden, findet ihn der nächste Start.
+            self._play_datei = {"pid": proc.pid, "startzeit": _prozess_startzeit(proc.pid), "befehl": zeile}
+            self._schreibe_play_datei()
         self._starte(self._play_lesen, "audioscribe-forge-play", proc)
 
     def _play_lesen(self, proc: subprocess.Popen[str]) -> None:
@@ -2356,6 +2422,7 @@ class Forge:
                     self._play_log.append(raw.rstrip("\n").rstrip("\r"))
         code = proc.wait()
         with self._lock:
+            self._loesche_play_datei(proc.pid)
             if self._play_proc is proc:
                 self._play["exit_code"] = code
 
@@ -2413,6 +2480,8 @@ class Forge:
             if self._play_proc is not None and self._play["exit_code"] is None:
                 # Wie bei „Play“ - und bevor ein Vorschlag übernommen wird: Abgelehnt ändert nichts.
                 raise ForgeFehler(tr("Es läuft schon ein Startbefehl – erst stoppen."))
+            # Ebenso ein belegter Port (Kriterium 12f) - ``play`` prüft unmittelbar vor dem Start noch einmal.
+            _pruefe_port(angebot["adresse"])
         if not angebot["in_liste"]:
             self.uebernimm_startbefehl(angebot["nachricht"])
         with self._lock:
@@ -2531,6 +2600,93 @@ def _beende(proc: subprocess.Popen[str]) -> None:
         _terminate(proc)
 
 
+def _pruefe_port(adresse: str) -> None:
+    """REQ-21, Kriterium 12f: ``ForgeFehler``, wenn der Port der Adresse eines Startbefehls schon eine
+    Verbindung annimmt - ein einzelner Verbindungsversuch mit kurzer Zeitgrenze. Ohne Adresse (oder
+    mit einem Port außerhalb von 1 bis 65535) wird nichts geprüft."""
+    treffer = _ADRESSE_PORT_RE.match(adresse or "")
+    port = int(treffer.group(1)) if treffer else 0
+    if not 1 <= port <= 65535:
+        return
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=PORT_GRENZE_S).close()
+    except OSError:
+        return  # niemand nimmt an (oder keine Antwort in der Zeitgrenze): der Start darf es versuchen
+    raise ForgeFehler(tr("Port {port} ist belegt – dort läuft schon etwas.", port=port))
+
+
+def _prozess_startzeit(pid: int) -> str | None:
+    """Die Startzeit eines Prozesses als Text - nur dazu da, mit einem zweiten Lesen **auf demselben
+    Rechner** verglichen zu werden (dieselbe Prozessnummer, aber ein anderer Prozess: andere
+    Startzeit). ``None``, wenn es den Prozess nicht gibt oder sich nichts lesen lässt.
+
+    * Linux: Feld 22 aus ``/proc/<pid>/stat`` (Ticks seit dem Hochfahren), dazu die Kennung des
+      Hochfahrens - beides ändert sich über die Lebenszeit des Prozesses nicht.
+    * sonst (macOS, BSD): ``ps -o lstart=`` mit ``LC_ALL=C``, auf die Sekunde.
+    * Windows: nicht gelöst (``None``), wie beim übrig gebliebenen Agenten (``_beende_pid``)."""
+    if os.name == "nt":
+        return None
+    try:
+        # Der Name des Programms steht in Klammern und darf selbst Klammern und Leerzeichen enthalten.
+        felder = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()
+    except OSError:
+        felder = []
+    if len(felder) > 19 and felder[19].isdigit():
+        try:
+            start = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii", errors="replace").strip()
+        except OSError:
+            start = ""
+        return f"proc:{start}:{felder[19]}"
+    try:
+        lauf = subprocess.run(  # noqa: S603 - festes Kommando
+            ["ps", "-p", str(pid), "-o", "lstart="],  # noqa: S607 - festes Kommando aus PATH
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = " ".join(lauf.stdout.split())
+    return f"ps:{text}" if lauf.returncode == 0 and text else None
+
+
+def _beende_startbefehl(pid: int, startzeit: str) -> None:
+    """Einen übrig gebliebenen Startbefehl eines früheren Servers beenden wie „Stop“: erst sanft die
+    ganze Prozessgruppe, nach der Zeitgrenze hart (REQ-21, Kriterium 12e).
+
+    **Forge beendet nie einen Prozess, den es nicht selbst gestartet hat:** Es geschieht nur etwas,
+    wenn unter der Nummer ein Prozess mit genau der vermerkten Startzeit lebt und er seine
+    Prozessgruppe anführt (``play`` startet mit ``start_new_session``) - nie die eigene Gruppe.
+    Unter Windows nicht gelöst (bekannte Lücke wie in ``_beende_pid``)."""
+    if os.name == "nt" or pid <= 1 or pid == os.getpid():
+        return
+    try:
+        if _prozess_startzeit(pid) != startzeit:
+            return
+        gruppe = os.getpgid(pid)
+        if gruppe != pid or gruppe == os.getpgrp():
+            return
+        os.killpg(gruppe, signal.SIGTERM)
+    except OSError:
+        return
+    ende = time.monotonic() + PLAY_ENDE_GRENZE_S
+    while time.monotonic() < ende:
+        try:
+            os.killpg(gruppe, 0)
+        except OSError:
+            return  # in der Gruppe lebt nichts mehr
+        if _prozess_startzeit(pid) != startzeit:
+            # Der Befehl selbst ist weg. Was von seiner Gruppe noch lebt, hat das sanfte Signal
+            # bekommen; hart wird nur beendet, was sich noch sicher zuordnen lässt.
+            return
+        time.sleep(0.05)
+    with contextlib.suppress(OSError):
+        if _prozess_startzeit(pid) == startzeit:
+            os.killpg(gruppe, signal.SIGKILL)
+
+
 def _beende_pid(pid: int | None) -> None:
     """Ein übrig gebliebenes Kind eines früheren Servers beenden - nur, wenn die Nummer wirklich
     noch einem Forge-Agenten gehört.
@@ -2539,8 +2695,6 @@ def _beende_pid(pid: int | None) -> None:
     Form; ein übrig gebliebenes Kind wird nicht gefunden und nicht beendet. Es kann also nach
     einem Absturz des Servers weiter im Projekt schreiben, während der nächste Start zurücksetzt.
     Nicht gelöst (WP-17, Nachtrag 1, Punkt 10)."""
-    import signal
-
     if not pid or os.name == "nt":
         return
     try:

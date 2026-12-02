@@ -34,6 +34,7 @@
   "Die Befehlszeile ist leer.": "The command line is empty.",
   "Es läuft schon ein Startbefehl – erst stoppen.": "A start command is already running – stop it first.",
   "Es läuft kein Startbefehl.": "No start command is running.",
+  "Port {port} ist belegt – dort läuft schon etwas.": "Port {port} is in use – something is already running there.",
   "Der Wiki-Ordner ist kein Ordner: {pfad}": "The wiki folder is not a folder: {pfad}",
   "Einlesen gescheitert: Der Agent hat kein lesbares Ergebnis geliefert.": "Reading in failed: the agent delivered no readable result.",
   "Git-Schritt gescheitert: {fehler}": "Git step failed: {fehler}",

@@ -12,8 +12,11 @@ import dataclasses
 import json
 import os
 import shutil
+import signal
+import socket
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -3797,3 +3800,352 @@ def test_poc_s2_play_faengt_eine_zeile_die_sich_nicht_starten_laesst(umg):
     with pytest.raises(fg.ForgeFehler, match="Prozessstart fehlgeschlagen"):
         forge.play("python3 gruss.py\x00Welt")
     assert forge.play_kurz() is None and forge.status()["play"]["laeuft"] is False
+
+
+# --- BUG-02: übrig gebliebener Startbefehl und belegter Port (REQ-21, Kriterien 12e und 12f; WP-F-02) ----
+# Die Fälle F1 bis F8 aus dem Work Package. Jeder Test beendet, was er startet - auch im Fehlerfall
+# (Fixture ``umg`` fährt jedes Forge herunter; fremde Prozesse und Sockets schließt der Test selbst).
+# Ports wählt das Betriebssystem (Port 0).
+
+BEFEHL_SCHLAF = f'"{sys.executable}" -c "import time; print(\'an\', flush=True); time.sleep(60)"'
+# Ein Befehl mit einem Kind in derselben Prozessgruppe: Die erste Zeile der Ausgabe ist dessen Prozessnummer.
+BEFEHL_MIT_KIND = (
+    f'"{sys.executable}" -c "import subprocess, sys, time; '
+    "k = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+    'print(k.pid, flush=True); time.sleep(60)"'
+)
+
+
+def _play_datei(umg) -> Path:
+    return umg.config / "forge" / "play.json"
+
+
+def _lebt(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+@pytest.fixture
+def fremder_prozess():
+    """Ein Prozess, den der Test selbst startet (eigene Prozessgruppe wie ein Startbefehl) und am Ende beendet."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    yield proc
+    proc.kill()
+    proc.wait(timeout=10)
+
+
+@pytest.fixture
+def belegter_port():
+    """Ein Socket des Tests, der auf einem freien Port Verbindungen annimmt."""
+    with socket.socket() as lauscher:
+        lauscher.bind(("127.0.0.1", 0))
+        lauscher.listen()
+        yield lauscher.getsockname()[1]
+
+
+def _freier_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _mit_adresse_am_letzten(forge: fg.Forge, port: int) -> tuple[str, int]:
+    """Dem letzten Startbefehl der Liste eine Adresse geben; liefert Befehlszeile und Index."""
+    befehle = forge.status()["startbefehle"]
+    befehle[-1] = {**befehle[-1], "befehl": "python3 zaehler.py", "adresse": f"http://127.0.0.1:{port}"}
+    forge.aendern(None, befehle)
+    forge.bestaetigen()
+    return "python3 zaehler.py", len(befehle) - 1
+
+
+def test_f1_play_json_steht_solange_der_startbefehl_laeuft(umg):
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p)
+    datei = _play_datei(umg)
+    assert not datei.exists()
+    forge.play(BEFEHL_SCHLAF)
+    assert warte(lambda: forge.status()["play"]["lines"] == ["an"])
+    vermerk = json.loads(datei.read_text(encoding="utf-8"))
+    pid = forge._play_proc.pid
+    assert vermerk == {"pid": pid, "startzeit": fg._prozess_startzeit(pid), "befehl": BEFEHL_SCHLAF}
+    assert isinstance(vermerk["startzeit"], str) and vermerk["startzeit"]
+    assert sorted(x.name for x in datei.parent.iterdir()) == ["forge.json", "play.json"]  # keine Zwischendatei
+    # nach „Stop“ ist sie weg
+    forge.play_stop()
+    assert warte(lambda: forge.status()["play"]["laeuft"] is False)
+    assert not datei.exists()
+    # nach dem natürlichen Ende ebenso
+    forge.play("python3 gruss.py Daniel")
+    assert warte(lambda: forge.status()["play"]["exit_code"] is not None)
+    assert forge.status()["play"]["exit_code"] == 0 and not datei.exists()
+    assert sorted(x.name for x in datei.parent.iterdir()) == ["forge.json"]
+
+
+def test_f1_startzeit_ist_je_prozess_gleich_und_fehlt_ohne_prozess(fremder_prozess):
+    eins, zwei = fg._prozess_startzeit(fremder_prozess.pid), fg._prozess_startzeit(fremder_prozess.pid)
+    assert eins and eins == zwei
+    assert fg._prozess_startzeit(os.getpid()) not in (None, "")
+    fremder_prozess.kill()
+    fremder_prozess.wait(timeout=10)
+    assert fg._prozess_startzeit(fremder_prozess.pid) is None
+
+
+def test_f2_neustart_beendet_den_uebrig_gebliebenen_startbefehl_samt_gruppe(umg):
+    p = umg.projekt()
+    alt = umg.forge()
+    hefte_an(alt, p)
+    alt.play(BEFEHL_MIT_KIND)
+    assert warte(lambda: alt.status()["play"]["lines"])
+    proc, kind = alt._play_proc, int(alt.status()["play"]["lines"][0])
+    assert proc.poll() is None and _lebt(kind) and _play_datei(umg).is_file()
+    # Der Server endet, ohne ``beende`` zu rufen: ein neues Forge auf demselben Konfigurationsordner.
+    neu = umg.forge()
+    assert proc.wait(timeout=10) == -signal.SIGTERM
+    assert warte(lambda: not _lebt(kind))  # auch das Kind aus derselben Prozessgruppe
+    assert not _play_datei(umg).exists()
+    s = neu.status()
+    assert s["angeheftet"] is True and s["zustand"] == fg.BESTAETIGT  # das Anheften bleibt
+    assert s["play"]["laeuft"] is False and s["play"]["gestartet"] is None and neu.play_kurz() is None
+    neu.play("python3 gruss.py Daniel")  # und der nächste Start geht
+    assert warte(lambda: neu.status()["play"]["exit_code"] == 0)
+
+
+def test_f2_ohne_starten_wird_nichts_aufgeraeumt(umg):
+    """``starten=False`` (Variante cloud-compliant): nur laden - kein Prozess wird beendet, nichts gelöscht."""
+    p = umg.projekt()
+    alt = umg.forge()
+    hefte_an(alt, p)
+    alt.play(BEFEHL_SCHLAF)
+    assert warte(lambda: alt.status()["play"]["lines"])
+    roh = _play_datei(umg).read_bytes()
+    fg.Forge(umg.config / "forge", starten=False)
+    assert alt._play_proc.poll() is None and _play_datei(umg).read_bytes() == roh
+
+
+def test_f3_fremder_prozess_mit_falscher_startzeit_lebt_weiter(umg, fremder_prozess):
+    echt = fg._prozess_startzeit(fremder_prozess.pid)
+    assert echt
+    datei = _play_datei(umg)
+    datei.parent.mkdir()
+    datei.write_text(
+        json.dumps({"pid": fremder_prozess.pid, "startzeit": echt + " (ein anderer)", "befehl": "sleep 60"}),
+        encoding="utf-8",
+    )
+    umg.forge()
+    time.sleep(0.3)  # ein Signal wäre bis hierher angekommen
+    assert fremder_prozess.poll() is None
+    assert not datei.exists()
+
+
+def test_f3_gegenprobe_dieselbe_startzeit_beendet_den_prozess(umg, fremder_prozess):
+    """Gegenprobe zu F3 mit demselben Aufbau: Stimmen Nummer **und** Startzeit, wird beendet."""
+    datei = _play_datei(umg)
+    datei.parent.mkdir()
+    vermerk = {"pid": fremder_prozess.pid, "startzeit": fg._prozess_startzeit(fremder_prozess.pid), "befehl": "x"}
+    datei.write_text(json.dumps(vermerk), encoding="utf-8")
+    reaper = threading.Thread(target=fremder_prozess.wait, daemon=True)  # wie das Elternteil eines Waisen
+    reaper.start()
+    umg.forge()
+    reaper.join(10)
+    assert fremder_prozess.poll() == -signal.SIGTERM and not datei.exists()
+
+
+def test_f3_prozess_der_seine_gruppe_nicht_anfuehrt_bleibt(umg):
+    """Ein Startbefehl führt immer seine eigene Prozessgruppe an. Ein Prozess in der Gruppe des Tests
+    kann keiner sein - auch mit passender Startzeit wird nichts beendet (sonst träfe es die Gruppe des Servers)."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        datei = _play_datei(umg)
+        datei.parent.mkdir()
+        vermerk = {"pid": proc.pid, "startzeit": fg._prozess_startzeit(proc.pid), "befehl": "x"}
+        datei.write_text(json.dumps(vermerk), encoding="utf-8")
+        umg.forge()
+        time.sleep(0.3)
+        assert proc.poll() is None and not datei.exists()
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+
+@pytest.mark.parametrize(
+    "inhalt",
+    [
+        None,  # eine Nummer, zu der kein Prozess lebt
+        b"{kaputt",
+        b"\xff\xfe\x00kein utf-8",
+        b"[]",
+        b'{"pid": "12", "startzeit": "x", "befehl": "x"}',
+        b'{"pid": true, "startzeit": "x", "befehl": "x"}',
+        b'{"pid": 0, "startzeit": "x", "befehl": "x"}',
+        b'{"pid": 1, "startzeit": "x", "befehl": "x"}',
+        b'{"pid": -1, "startzeit": "x", "befehl": "x"}',
+        b'{"befehl": "x"}',
+        b"",
+    ],
+)
+def test_f4_toter_prozess_oder_unlesbare_datei_nichts_wird_beendet(umg, monkeypatch, inhalt):
+    if inhalt is None:
+        tot = subprocess.Popen([sys.executable, "-c", "pass"])
+        tot.wait(timeout=20)
+        inhalt = json.dumps({"pid": tot.pid, "startzeit": "ps:Thu Jan 1 00:00:00 1970", "befehl": "x"}).encode()
+    signale: list[tuple] = []
+    monkeypatch.setattr(fg.os, "killpg", lambda *a: signale.append(a))
+    monkeypatch.setattr(fg.os, "kill", lambda *a: signale.append(a))
+    datei = _play_datei(umg)
+    datei.parent.mkdir()
+    datei.write_bytes(inhalt)
+    forge = umg.forge()  # kein Fehler beim Start
+    assert signale == []
+    assert not datei.exists() and not datei.parent.exists()  # der Ordner stand nur für diese Datei
+    assert forge.status()["angeheftet"] is False and forge.status()["play"]["laeuft"] is False
+
+
+def test_f4_unlesbare_datei_neben_einem_anheften(umg):
+    p = umg.projekt()
+    hefte_an(umg.forge(), p)
+    _play_datei(umg).write_text("{kaputt", encoding="utf-8")
+    neu = umg.forge()
+    assert not _play_datei(umg).exists() and (umg.config / "forge" / "forge.json").is_file()
+    assert neu.status()["zustand"] == fg.BESTAETIGT
+
+
+@pytest.mark.parametrize("sprache", ["de", "en"])
+def test_f5_belegter_port_lehnt_play_und_starten_ab(umg, belegter_port, sprache):
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p, bestaetigen=False)
+    befehl, index = _mit_adresse_am_letzten(forge, belegter_port)
+    assert forge.startangebot() == {
+        "befehl": befehl,
+        "adresse": f"http://127.0.0.1:{belegter_port}",
+        "in_liste": True,
+    }
+    if sprache == "en":
+        state.save_state({"ui_sprache": "en"})
+        meldung = f"Port {belegter_port} is in use – something is already running there."
+    else:
+        meldung = f"Port {belegter_port} ist belegt – dort läuft schon etwas."
+    for start in (lambda: forge.play(befehl, index), lambda: forge.starte_angebot(befehl)):
+        with pytest.raises(fg.ForgeFehler) as fehler:
+            start()
+        assert str(fehler.value) == meldung
+        assert forge._play_proc is None and forge.play_kurz() is None  # kein Prozess
+        assert forge.status()["play"]["gestartet"] is None and not _play_datei(umg).exists()
+
+
+def test_f5_belegter_port_ueber_die_route(client, tmp_path, belegter_port):
+    p = lege_repo_an(tmp_path / "projekt")
+    assert client.post("/api/forge/anheften", json={"projekt": str(p)}).status_code == 200
+    forge = client.app.state.forge
+    assert forge.warte()
+    befehl, index = _mit_adresse_am_letzten(forge, belegter_port)
+    r = client.post("/api/forge/play", json={"befehl": befehl, "index": index})
+    assert r.status_code == 409 and r.json()["detail"] == f"Port {belegter_port} ist belegt – dort läuft schon etwas."
+    assert forge._play_proc is None and not (state.state_path().parent / "forge" / "play.json").exists()
+
+
+def test_f5_abgelehnter_vorschlag_wird_nicht_uebernommen(umg, belegter_port):
+    """„Starten“ mit einem Vorschlag des Agenten, dessen Port belegt ist: abgelehnt, bevor er in die Liste kommt."""
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p)
+    liste = forge.status()["startbefehle"]
+    n = sende(forge, f"ATTRAPPE START python3 zaehler.py --neu | http://127.0.0.1:{belegter_port}")
+    assert forge.startangebot()["in_liste"] is False and n["vorschlag"]["befehl"] == "python3 zaehler.py --neu"
+    with pytest.raises(fg.ForgeFehler, match=f"Port {belegter_port} ist belegt"):
+        forge.starte_angebot("python3 zaehler.py --neu")
+    assert forge.status()["startbefehle"] == liste and forge._play_proc is None and not _play_datei(umg).exists()
+
+
+def test_f6_freier_port_startet_wie_bisher(umg):
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p, bestaetigen=False)
+    port = _freier_port()
+    befehl, index = _mit_adresse_am_letzten(forge, port)
+    forge.play(befehl, index)
+    assert warte(lambda: forge.status()["play"]["lines"])
+    play = forge.status()["play"]
+    assert play["laeuft"] is True and play["adresse"] == f"http://127.0.0.1:{port}"
+    assert _play_datei(umg).is_file()
+    forge.play_stop()
+    assert warte(lambda: forge.status()["play"]["laeuft"] is False)
+    forge.starte_angebot(befehl)  # „Starten“ ebenso
+    assert warte(lambda: forge.status()["play"]["lines"])
+    assert forge.play_kurz()["laeuft"] is True and forge.play_kurz()["adresse"] == f"http://127.0.0.1:{port}"
+    forge.play_stop()
+    assert warte(lambda: forge.status()["play"]["laeuft"] is False)
+
+
+def test_f7_ohne_adresse_gibt_es_keine_pruefung(umg, belegter_port, monkeypatch):
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p)
+    assert all(not b["adresse"] for b in forge.status()["startbefehle"])
+    versuche: list[tuple] = []
+    echt = fg.socket.create_connection
+    monkeypatch.setattr(fg.socket, "create_connection", lambda *a, **k: versuche.append(a) or echt(*a, **k))
+    # Der Befehl nennt den belegten Port selbst - ohne Adresse am Startbefehl schaut Forge nicht hin.
+    befehl = f"python3 gruss.py {belegter_port}"
+    for index in (None, 0, 99):
+        forge.play(befehl, index)
+        assert warte(lambda: forge.status()["play"]["exit_code"] is not None)
+        assert forge.status()["play"]["lines"] == [f"Hallo, {belegter_port}!"]
+    letzter = forge.startangebot()["befehl"]
+    forge.starte_angebot(letzter)
+    assert warte(lambda: forge.play_kurz()["befehl"] == letzter)
+    assert versuche == []
+
+
+def test_f5_f6_pruefung_ist_ein_verbindungsversuch_mit_kurzer_zeitgrenze(monkeypatch, belegter_port):
+    versuche: list[tuple] = []
+    echt = fg.socket.create_connection
+
+    def verbinde(adresse, timeout=None):
+        versuche.append((adresse, timeout))
+        return echt(adresse, timeout=timeout)
+
+    monkeypatch.setattr(fg.socket, "create_connection", verbinde)
+    with pytest.raises(fg.ForgeFehler, match="ist belegt"):
+        fg._pruefe_port(f"http://127.0.0.1:{belegter_port}/seite")
+    frei = _freier_port()
+    fg._pruefe_port(f"http://127.0.0.1:{frei}")
+    assert versuche == [(("127.0.0.1", belegter_port), 0.5), (("127.0.0.1", frei), 0.5)]
+    assert fg.PORT_GRENZE_S <= 0.5
+    # ohne Adresse, mit fremder Adresse oder unmöglichem Port: kein Versuch
+    for adresse in ("", None, f"http://localhost:{belegter_port}", "http://127.0.0.1:0", "http://127.0.0.1:99999"):
+        fg._pruefe_port(adresse)
+    assert len(versuche) == 2
+
+
+def test_f8_herunterfahren_beendet_den_startbefehl_und_loescht_die_datei(umg):
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p)
+    forge.play(BEFEHL_SCHLAF)
+    assert warte(lambda: forge.status()["play"]["lines"])
+    proc = forge._play_proc
+    assert _play_datei(umg).is_file()
+    forge.beende(timeout=10)
+    assert proc.poll() is not None and not _play_datei(umg).exists()
+    # ... und der nächste Start des Servers findet nichts vor
+    assert umg.forge().status()["play"]["gestartet"] is None
+
+
+def test_f1_loesen_bei_laufendem_startbefehl_vermerk_bleibt_bis_zu_seinem_ende(umg):
+    """„Lösen“ räumt ``forge/`` leer und stoppt den Startbefehl im Hintergrund: Bis er wirklich zu Ende
+    ist, steht der Vermerk; danach ist auch der Ordner weg."""
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p)
+    forge.play(BEFEHL_SCHLAF)
+    assert warte(lambda: forge.status()["play"]["lines"])
+    proc = forge._play_proc
+    forge.loesen()
+    assert proc.poll() is not None or _play_datei(umg).is_file()
+    assert warte(lambda: proc.poll() is not None and not (umg.config / "forge").exists())
+    assert forge.status()["angeheftet"] is False
