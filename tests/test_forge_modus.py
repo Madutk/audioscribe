@@ -3327,7 +3327,7 @@ def test_poc_klaerung_endet_mit_loesen_und_schalter_aus(welt):
     assert welt.modus.status() == {"an": False} and welt.speicher.alle() == []
 
 
-def test_poc_trotzdem_bauen_im_forge_fenster_nimmt_die_zeile_mit(welt):
+def test_poc_au_trotzdem_bauen_im_forge_fenster_nimmt_die_zeile_mit(welt):
     _p, nid = build_im_poc(welt, "ATTRAPPE ABLEHNEN")
     assert welt.modus.status()["zustand"] == fm.KLAERUNG
     nid2 = welt.forge.trotzdem(nid)  # der Knopf an der Nachricht im Forge-Fenster
@@ -3677,3 +3677,73 @@ def test_poc_n6_ergebnis_der_karte_ohne_rohen_startblock(welt):
     assert "```forge-start" in antwort(n) and n["ausgewertet"] == ["forge-start"]  # die Antwort selbst bleibt ganz
     ergebnis = welt.modus.status()["status"]["ergebnis"]
     assert ergebnis["startbefehl"] is True and ergebnis["antwort"] == "Attrappe: gebaut."
+
+
+# --- Nachtrag 3 zu WP-21, M1 (at, av; au steht oben): Nachricht aus dem Forge-Fenster in der Klärung
+
+
+def test_poc_at_gewoehnliche_nachricht_nach_ablehnung_beendet_die_klaerung_beim_start(welt):
+    p, nid = build_im_poc(welt, "ATTRAPPE ABLEHNEN")
+    assert welt.modus.status()["zustand"] == fm.KLAERUNG and welt.zustaende() == {"W1": wm.IM_BAU, "W2": wm.IM_BAU}
+    # Erst ein Lauf, der noch läuft: Die Zeile ist schon ``bereit``, die Wünsche sind offen.
+    laeuft = welt.forge.run("ATTRAPPE LANGSAM gruss.py")
+    assert warte(lambda: (p / "gruss.py").exists())
+    s = welt.modus.status()
+    assert welt.forge.nachricht(laeuft)["zustand"] == fg.LAEUFT
+    assert s["zustand"] == fm.BEREIT and s["status"]["art"] == "bereit" and s["status"]["ergebnis"] is None
+    assert welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN}
+    with pytest.raises(fg.ForgeFehler, match="keine Klärung"):
+        welt.modus.klaerung_trotzdem()
+    welt.forge.stop()
+    assert welt.forge.warte()
+    # Der Fall aus dem Nachtrag: Die Nachricht endet ``erledigt`` - und ändert an den Wünschen nichts.
+    n = welt.forge.nachricht(welt.forge.run("ATTRAPPE AENDERE gruss.py: z"))
+    assert welt.forge.warte() and welt.forge.nachricht(n["id"])["zustand"] == fg.ERLEDIGT
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"] is None  # kein Ergebnis eines Builds
+    assert welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN}  # keiner ``uebergeben``
+    with pytest.raises(fg.ForgeFehler, match="keine Klärung"):
+        welt.modus.klaerung_trotzdem()
+    assert welt.forge.nachricht(nid)["zustand"] == fg.ABGELEHNT
+    assert kennungen(welt.vorschau()) == ["W1", "W2"]
+
+
+def test_poc_at_erledigte_nachricht_nach_ablehnung_uebergibt_nichts(welt):
+    """Wie at, aber die Karte wird erst gefragt, wenn die Nachricht schon ``erledigt`` ist."""
+    p, _nid = build_im_poc(welt, "ATTRAPPE ABLEHNEN")
+    assert welt.modus.status()["zustand"] == fm.KLAERUNG
+    nid2 = welt.forge.run("ATTRAPPE AENDERE gruss.py: z")
+    assert welt.forge.warte() and welt.forge.nachricht(nid2)["zustand"] == fg.ERLEDIGT
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"] is None
+    assert welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN}
+    with pytest.raises(fg.ForgeFehler, match="keine Klärung"):
+        welt.modus.klaerung_trotzdem()
+    assert git(p, "log", "--format=%s").splitlines()[0] == "forge: ATTRAPPE AENDERE gruss.py: z"
+
+
+def test_poc_av_nach_fragen_zaehlt_nur_die_erste_nachricht_im_forge_fenster(welt):
+    p, _nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    assert welt.modus.status()["zustand"] == fm.KLAERUNG
+    erste = welt.forge.run("ATTRAPPE ANTWORTE")
+    assert welt.forge.warte() and welt.forge.nachricht(erste)["zustand"] == fg.OHNE_AENDERUNG
+    zweite = welt.forge.run("ATTRAPPE AENDERE gruss.py: y")  # gesendet, bevor die Karte wieder gefragt wird
+    assert welt.forge.warte() and welt.forge.nachricht(zweite)["zustand"] == fg.ERLEDIGT
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"]["zustand"] == "ohne_aenderung"  # die erste
+    assert welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN}  # die zweite ändert daran nichts
+    assert git(p, "log", "--format=%s").splitlines()[0] == "forge: ATTRAPPE AENDERE gruss.py: y"
+    assert welt.modus.status()["zustand"] == fm.BEREIT and welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN}
+
+
+def test_poc_av_zweite_nachricht_nach_dem_abgleich_aendert_nichts(welt):
+    _p, _nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    erste = welt.forge.run("ATTRAPPE ANTWORTE")
+    assert welt.forge.warte() and welt.forge.nachricht(erste)["zustand"] == fg.OHNE_AENDERUNG
+    nach_der_ersten = welt.modus.status()
+    assert nach_der_ersten["zustand"] == fm.BEREIT and welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN}
+    zweite = welt.forge.run("ATTRAPPE AENDERE gruss.py: y")
+    assert welt.forge.warte() and welt.forge.nachricht(zweite)["zustand"] == fg.ERLEDIGT
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"]["zustand"] == "ohne_aenderung"
+    assert welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN}

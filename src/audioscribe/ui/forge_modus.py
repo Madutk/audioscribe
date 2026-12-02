@@ -492,17 +492,34 @@ class ForgeModus:
         if build is None:
             if klaerung is None:
                 return
-            # Im Forge-Fenster wurde in der Klärung eine Nachricht gesendet (eine gewöhnliche Antwort
-            # oder „Trotzdem bauen“): Die Zeile folgt diesem Lauf wie einem Lauf aus der Karte - mit
-            # dem gehaltenen Paket (Nachtrag 1 zu WP-21, N2).
+            # Im Forge-Fenster wurde in der Klärung eine Nachricht gesendet (REQ-21, Kriterien 15 und
+            # 16; Nachtrag 3 zu WP-21, M1). Es zählt die erste Nachricht nach der Klärungsnachricht:
+            # - nach Fragen gilt sie als Antwort - die Zeile folgt dem Lauf mit dem gehaltenen Paket;
+            # - nach einer Ablehnung baut nur „Trotzdem bauen“ das abgelehnte Paket. Eine gewöhnliche
+            #   Nachricht beendet die Klärung beim Start: Zeile ``bereit``, Wünsche wieder offen -
+            #   gleich wie sie endet; ihr Ergebnis gehört nicht zum Paket.
             folge = self.forge.nachricht_nach(klaerung["nachricht"])
             if folge is None:
                 return
+            folgt = klaerung["art"] == RUECKFRAGE
+            if not folgt:
+                n = self.forge.nachricht(folge)
+                folgt = n is not None and n.get("trotzdem_von") == klaerung["nachricht"]
             with self._lock:
                 if self._klaerung is not klaerung:
                     return
-                self._uebernimm_build(folge, klaerung)
-                build = self._build
+                if folgt:
+                    self._uebernimm_build(folge, klaerung)
+                    build = self._build
+                else:
+                    self._klaerung = None
+                    self._zustand = BEREIT
+                    self._seit = None
+                    self._grund = None
+                    self._ergebnis = None
+            if not folgt:
+                self.speicher.setze_zustand(klaerung["kennungen"], wm.IM_BAU, wm.OFFEN)
+                return
         n = self.forge.nachricht(build["nachricht"])
         if n is not None and n["zustand"] == LAEUFT:
             return
@@ -520,20 +537,27 @@ class ForgeModus:
                     "fragen": list(n.get("fragen") or []),
                     "grund": n.get("ablehnung") or "",
                 }
-                return
-            self._zustand = BEREIT
-            erledigt = n is not None and n["zustand"] == ERLEDIGT
-            antwort = "\n".join(z["text"] for z in n["zeilen"] if z["art"] == "agent") if n is not None else ""
-            if n is not None:
-                # Ein ausgewerteter Block (Startvorschlag) steht nicht roh im Ergebnis (Nachtrag 1, N6).
-                antwort = ohne_bloecke(antwort, n.get("ausgewertet") or ())
-            self._ergebnis = {
-                "nachricht": build["nachricht"],
-                "zustand": n["zustand"] if n is not None else None,
-                "dateien": len(n["dateien"]) if n is not None else 0,
-                "antwort": antwort[:ANTWORT_MAX],
-                "grund": n["grund"] if n is not None else None,
-            }
+                in_klaerung = True
+            else:
+                in_klaerung = False
+                self._zustand = BEREIT
+                erledigt = n is not None and n["zustand"] == ERLEDIGT
+                antwort = "\n".join(z["text"] for z in n["zeilen"] if z["art"] == "agent") if n is not None else ""
+                if n is not None:
+                    # Ein ausgewerteter Block (Startvorschlag) steht nicht roh im Ergebnis (Nachtrag 1, N6).
+                    antwort = ohne_bloecke(antwort, n.get("ausgewertet") or ())
+                self._ergebnis = {
+                    "nachricht": build["nachricht"],
+                    "zustand": n["zustand"] if n is not None else None,
+                    "dateien": len(n["dateien"]) if n is not None else 0,
+                    "antwort": antwort[:ANTWORT_MAX],
+                    "grund": n["grund"] if n is not None else None,
+                }
+        if in_klaerung:
+            # Gleich weiter: Im Forge-Fenster kann schon eine Nachricht gesendet worden sein, bevor
+            # die Karte das Ende des Builds bemerkt hat.
+            self._gleiche_ab()
+            return
         self.speicher.setze_zustand(build["kennungen"], wm.IM_BAU, wm.UEBERGEBEN if erledigt else wm.OFFEN)
 
     def _uebernimm_build(self, nachricht_id: str, paket: dict) -> None:
