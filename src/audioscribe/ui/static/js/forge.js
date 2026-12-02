@@ -201,9 +201,9 @@ api('/api/kontext').then((k) => zeigeOrdnerKnoepfe(!!(k && k.dialog_nativ))).cat
  *  Souffleur-Karte (forge-modus.js). */
 function pocFrage(poc) {
   const zahl = poc.leer ? tr('Der Ordner ist leer.')
-    : poc.mehr ? tr('Mehr als 10.000 Dateien kommen in den ersten Commit.')
-      : poc.dateien === 1 ? tr('1 Datei kommt in den ersten Commit.')
-        : tr('{n} Dateien kommen in den ersten Commit.', { n: poc.dateien });
+    : poc.mehr ? tr('Mehr als 10.000 Dateien liegen im Ordner.')
+      : poc.dateien === 1 ? tr('1 Datei liegt im Ordner.')
+        : tr('{n} Dateien liegen im Ordner.', { n: poc.dateien });
   return tr('Der Ordner ist kein Git-Repo. Hier ein POC einrichten? {pfad}', { pfad: poc.pfad }) + ' ' + zahl;
 }
 

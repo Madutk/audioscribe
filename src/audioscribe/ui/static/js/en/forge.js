@@ -186,8 +186,8 @@ export default {
   "Forge arbeitet": "Forge is working",
   "POC einrichten": "Set up POC",
   "Der Ordner ist leer.": "The folder is empty.",
-  "Mehr als 10.000 Dateien kommen in den ersten Commit.": "More than 10,000 files go into the first commit.",
-  "1 Datei kommt in den ersten Commit.": "1 file goes into the first commit.",
-  "{n} Dateien kommen in den ersten Commit.": "{n} files go into the first commit.",
-  "Der Ordner ist kein Git-Repo. Hier ein POC einrichten? {pfad}": "The folder is not a Git repo. Set up a POC here? {pfad}"
+  "Der Ordner ist kein Git-Repo. Hier ein POC einrichten? {pfad}": "The folder is not a Git repo. Set up a POC here? {pfad}",
+  "Mehr als 10.000 Dateien liegen im Ordner.": "There are more than 10,000 files in the folder.",
+  "1 Datei liegt im Ordner.": "There is 1 file in the folder.",
+  "{n} Dateien liegen im Ordner.": "There are {n} files in the folder."
 };

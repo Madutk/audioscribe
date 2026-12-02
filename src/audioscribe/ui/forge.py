@@ -333,10 +333,24 @@ def pruefe_startbefehle(befehle: object) -> list[dict]:
 # --- POC-Regeln und die Blöcke in der Antwort des Agenten (REQ-21) --------------------------------
 
 
+def dateisystem_wurzel(pfad: Path) -> Path:
+    """Die Wurzel des Dateisystems zu einem Pfad (``/`` bzw. das Laufwerk)."""
+    return Path(pfad.anchor)
+
+
+def _derselbe_ordner(a: Path, b: Path) -> bool:
+    """Über das Dateisystem verglichen, nicht über den Text des Pfads (G10): Auf einem Dateisystem,
+    das Groß- und Kleinschreibung nicht unterscheidet, ist ``…/HEIM`` derselbe Ordner wie ``…/heim``."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def poc_auskunft(pfad: Path) -> dict:
     """Was die Rückfrage „POC einrichten?“ nennt: Pfad, ob der Ordner leer ist (``.DS_Store`` zählt
-    nicht als Inhalt) und die Zahl der Dateien, die in den ersten Commit kämen - gezählt bis 10.000,
-    ohne Symlinks zu folgen (eine Verknüpfung zählt als eine Datei). Liest nur."""
+    nicht als Inhalt) und die Zahl der Dateien, die im Ordner liegen (ohne ``.DS_Store``; G10) -
+    gezählt bis 10.000, ohne Symlinks zu folgen (eine Verknüpfung zählt als eine Datei). Liest nur."""
     try:
         leer = not any(e.name not in OHNE_INHALT for e in os.scandir(pfad))
     except OSError:
@@ -344,7 +358,8 @@ def poc_auskunft(pfad: Path) -> dict:
     dateien, mehr = 0, False
     if not leer:
         for _ordner, unterordner, namen in os.walk(pfad, followlinks=False):
-            dateien += len(namen) + sum(1 for u in unterordner if os.path.islink(os.path.join(_ordner, u)))
+            dateien += sum(1 for n in namen if n not in OHNE_INHALT)  # ``.DS_Store`` zählt nicht mit (G10)
+            dateien += sum(1 for u in unterordner if os.path.islink(os.path.join(_ordner, u)))
             if dateien > POC_DATEIEN_MAX:
                 dateien, mehr = POC_DATEIEN_MAX, True
                 break
@@ -766,19 +781,26 @@ class Forge:
         pfad = Path(roh)
         return pfad if pfad.is_absolute() else Path(projekt) / pfad
 
-    def _trage_ausschluss_ein(self, projekt: Path) -> None:
+    def _trage_ausschluss_ein(self, projekt: Path, *, eigenes_poc: bool = False) -> None:
         """``.forge/`` einmal in die lokale Ausschlussliste eintragen (REQ-21, Kriterium 9): Die
         Zeile wird nur angehängt, wenn sie fehlt; sonst ändert sich an der Datei nichts. Die
-        ``.gitignore`` des Projekts bleibt unberührt. ``ForgeFehler`` mit Grund, wenn es nicht geht."""
-        zeile = AUSSCHLUSS_ZEILE.encode("utf-8")
+        ``.gitignore`` des Projekts bleibt unberührt. ``ForgeFehler`` mit Grund, wenn es nicht geht.
+
+        ``eigenes_poc``: ein POC, das Forge selbst einrichtet (Kriterien 5 und 6a) - dort kommt
+        zusätzlich ``.DS_Store`` in die Liste (G10), gleich ob die Datei schon da ist: Sie ist nie im
+        ersten Commit, und der Finder macht den Stand später nicht unsauber. Beim gewöhnlichen
+        Anheften eines vorhandenen Repos wird diese Zeile nicht gesetzt."""
+        zeilen = [AUSSCHLUSS_ZEILE, *(sorted(OHNE_INHALT) if eigenes_poc else ())]
         try:
             datei = self.ausschluss_datei(projekt)
             inhalt = datei.read_bytes() if datei.is_file() else b""
-            if any(z.strip() == zeile for z in inhalt.splitlines()):
+            vorhanden = {z.strip() for z in inhalt.splitlines()}
+            fehlend = [z.encode("utf-8") for z in zeilen if z.encode("utf-8") not in vorhanden]
+            if not fehlend:
                 return
             datei.parent.mkdir(parents=True, exist_ok=True)
             with datei.open("ab") as fh:
-                fh.write((b"" if not inhalt or inhalt.endswith(b"\n") else b"\n") + zeile + b"\n")
+                fh.write((b"" if not inhalt or inhalt.endswith(b"\n") else b"\n") + b"\n".join(fehlend) + b"\n")
         except (GitFehler, OSError) as exc:
             raise ForgeFehler(
                 tr("Die Ausschlussliste des Git-Repos ließ sich nicht um „.forge/“ ergänzen: {fehler}", fehler=exc)
@@ -1278,11 +1300,14 @@ class Forge:
         """Für einen Ordner, der kein Git-Repo ist: ablehnen ohne Rückfrage, mit Grund - der
         Benutzerordner selbst, die Wurzel des Dateisystems, ein Ordner innerhalb eines Git-Repos
         (auch dessen ``.git``), ein Ordner mit einem ``.git``, das kein Repo ist."""
-        if pfad == Path(pfad.anchor):
+        if _derselbe_ordner(pfad, dateisystem_wurzel(pfad)):
             raise ForgeFehler(tr("Die Wurzel des Dateisystems wird kein POC: {pfad}", pfad=pfad))
-        with contextlib.suppress(RuntimeError, OSError):
-            if pfad == Path.home().resolve():
-                raise ForgeFehler(tr("Der Benutzerordner selbst wird kein POC: {pfad}", pfad=pfad))
+        try:
+            heim = Path.home()
+        except (RuntimeError, OSError):
+            heim = None
+        if heim is not None and _derselbe_ordner(pfad, heim):
+            raise ForgeFehler(tr("Der Benutzerordner selbst wird kein POC: {pfad}", pfad=pfad))
         try:
             repo = self.git(pfad, "rev-parse", "--git-dir").strip()
         except GitFehler:
@@ -1318,14 +1343,7 @@ class Forge:
             self.git(pfad, "init")
             # Eine Vorlage des Rechners (init.templateDir) kann Konfiguration mitbringen.
             self._pruefe_git_konfiguration(pfad)
-            self._trage_ausschluss_ein(pfad)
-            if leer:
-                # ``.DS_Store`` zählt nicht als Inhalt und kommt nicht in den Commit: lokal ausschließen,
-                # sonst wäre der Stand des neuen POC nicht sauber.
-                for name in sorted(OHNE_INHALT):
-                    if os.path.lexists(pfad / name):
-                        with self.ausschluss_datei(pfad).open("ab") as fh:
-                            fh.write(name.encode("utf-8") + b"\n")
+            self._trage_ausschluss_ein(pfad, eigenes_poc=True)  # vor jedem ``add``: auch ``.DS_Store`` (G10)
             if not os.path.lexists(schema):
                 schema.write_text(regeln if regeln.endswith("\n") else regeln + "\n", encoding="utf-8")
                 schema_geschrieben = True
@@ -1532,7 +1550,7 @@ class Forge:
                 self.git(ziel, "init")
                 # Eine Vorlage des Rechners (init.templateDir) kann Konfiguration mitbringen.
                 self._pruefe_git_konfiguration(ziel)
-                self._trage_ausschluss_ein(ziel)
+                self._trage_ausschluss_ein(ziel, eigenes_poc=True)  # auch ``.DS_Store`` (G10)
                 (ziel / SCHEMA_DATEI).write_text(regeln if regeln.endswith("\n") else regeln + "\n", encoding="utf-8")
                 self.git(ziel, "add", "--", SCHEMA_DATEI)
                 self.git(ziel, "commit", "--no-verify", "-m", POC_BETREFF)

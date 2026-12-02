@@ -3545,7 +3545,28 @@ def test_poc_6a_forge_fenster_fragt_vor_dem_einrichten_nach():
     assert "err.data.frage === 'poc_einrichten' && !anfrage.einrichten" in js
     assert "$('fPocFrageJa').onclick = () => { if (pocAnfrage) hefteAn({ ...pocAnfrage, einrichten: true }); };" in js
     assert "$('fPocFrageNein').onclick = () => zeigePocFrage(null);" in js
-    assert (
-        "tr('Der Ordner ist leer.')" in js
-        and "tr('{n} Dateien kommen in den ersten Commit.', { n: poc.dateien })" in js
-    )
+    assert "tr('Der Ordner ist leer.')" in js and "tr('{n} Dateien liegen im Ordner.', { n: poc.dateien })" in js
+    assert "kommen in den ersten Commit" not in js  # Nachtrag 6, P4
+
+
+# --- Nachtrag 6 zu WP-21 (G10): .DS_Store in jedem POC, das Forge selbst einrichtet (bi2, bk2) ---
+
+
+def test_poc_bi2_ds_store_sperrt_run_im_neuen_poc_nicht(umg):
+    forge = umg.forge()
+    p = _neues_poc(umg, forge)
+    assert _ausschluss(p).count(".DS_Store") == 1 and _ausschluss(p).count(".forge/") == 1
+    (p / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")  # der Finder zeigt den Ordner an
+    assert git(p, "status", "--porcelain") == ""
+    n = sende(forge, "ATTRAPPE AENDERE gruss.py: x")  # nicht wegen ungesicherter Änderungen abgelehnt
+    assert n["zustand"] == fg.ERLEDIGT and git(p, "show", "--name-only", "--format=", "HEAD") == "gruss.py"
+    assert git(p, "status", "--porcelain") == "" and ".DS_Store" not in git(p, "ls-files")
+
+
+def test_poc_bk2_gewoehnliches_anheften_setzt_keine_zeile_ds_store(umg):
+    p = umg.projekt()
+    forge = umg.forge()
+    hefte_an(forge, p)
+    assert _ausschluss(p).count(".forge/") == 1 and ".DS_Store" not in _ausschluss(p)
+    (p / ".DS_Store").write_bytes(b"\x00")
+    assert git(p, "status", "--porcelain") == "?? .DS_Store"  # im vorhandenen Repo bleibt das Sache des Projekts

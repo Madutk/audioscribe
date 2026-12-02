@@ -3861,12 +3861,18 @@ def test_poc_bc2_benutzerordner_wurzel_und_ordner_im_repo_werden_abgelehnt(welt,
     (heim / "notiz.txt").write_text("x\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(heim))
     assert Path.home() == heim
+    # Nachtrag 6, P2: Kein Test übergibt einen echten Pfad des Rechners mit Bestätigung - die
+    # „Wurzel des Dateisystems“ ist hier ein Ordner unter ``tmp_path``.
+    wurzel = welt.tmp / "wurzel"
+    wurzel.mkdir()
+    (wurzel / "etc.txt").write_text("x\n", encoding="utf-8")
+    monkeypatch.setattr(fg, "dateisystem_wurzel", lambda pfad: wurzel)
     repo = welt.projekt()
     (repo / "unter").mkdir()
     davor = dateien(welt.tmp)
     for ordner, grund in (
         (heim, "Benutzerordner"),
-        (Path(heim.anchor), "Wurzel des Dateisystems"),
+        (wurzel, "Wurzel des Dateisystems"),
         (repo / "unter", "nicht die Wurzel eines Git-Repos"),
         (repo / ".git", "liegt in einem Git-Repo"),
     ):
@@ -3874,7 +3880,10 @@ def test_poc_bc2_benutzerordner_wurzel_und_ordner_im_repo_werden_abgelehnt(welt,
             welt.modus.einschalten(str(ordner), einrichten=einrichten)
         assert not isinstance(fehler.value, fg.PocEinrichten), ordner  # ohne Rückfrage
         assert welt.forge.status()["angeheftet"] is False and welt.forge.arbeitet() is False
+    for ordner in (heim, wurzel, repo / "unter", repo / ".git"):
+        assert ordner.resolve().is_relative_to(welt.tmp.resolve())  # nur Pfade unter tmp_path
     assert dateien(welt.tmp) == davor and not (heim / ".git").exists() and not (heim / "CLAUDE.md").exists()
+    assert not (wurzel / ".git").exists()
     assert welt.modus.status() == {"an": False} and welt.kindstarts == 0
 
 
@@ -4022,12 +4031,82 @@ def test_poc_6a_karte_fragt_vor_dem_einrichten_nach():
     assert "err.data.frage === 'poc_einrichten'" in js
     assert "askConfirm({ title: tr('POC einrichten'), text: frage, ok: tr('POC einrichten') })" in js
     assert "return post('/api/forge/modus', { ...body, einrichten: true });" in js  # erst das Ja sendet die Bestätigung
-    assert (
-        "tr('Der Ordner ist leer.')" in js
-        and "tr('{n} Dateien kommen in den ersten Commit.', { n: poc.dateien })" in js
-    )
-    assert "tr('Mehr als 10.000 Dateien kommen in den ersten Commit.')" in js
+    assert "tr('Der Ordner ist leer.')" in js and "tr('{n} Dateien liegen im Ordner.', { n: poc.dateien })" in js
+    assert "tr('Mehr als 10.000 Dateien liegen im Ordner.')" in js and "tr('1 Datei liegt im Ordner.')" in js
+    assert "ersten Commit" not in js  # Nachtrag 6, P4: die Zahl im Ordner, nicht im Commit
     assert "if (!antwort) return;" in js  # abgebrochen: der Schalter bleibt aus
     # ausgekoppelt zweistufig wie der Projektwechsel
     assert "wechsel = { ordner: body.projekt, bis: Date.now() + 15000, einrichten: true };" in js
     assert '<button class="secondary" type="button" id="confirmCancel">Abbrechen</button>' in _text("index.html")
+
+
+# --- Nachtrag 6 zu WP-21 (G10): P1 Schreibweise, P3 .DS_Store (bj2), P4 Zählung ------------------
+
+
+@pytest.mark.parametrize("einrichten", [False, True])
+def test_poc_p1_benutzerordner_in_anderer_schreibweise_wird_abgelehnt(welt, monkeypatch, einrichten):
+    heim = welt.tmp / "heim"
+    heim.mkdir()
+    (heim / "notiz.txt").write_text("x\n", encoding="utf-8")
+    anders = welt.tmp / "HEIM"
+    if not anders.exists() or not os.path.samefile(anders, heim):
+        pytest.skip("Dieses Dateisystem unterscheidet Groß- und Kleinschreibung: „HEIM“ ist dort ein anderer Ordner")
+    monkeypatch.setenv("HOME", str(heim))
+    davor = dateien(heim)
+    with pytest.raises(fg.ForgeFehler, match="Benutzerordner") as fehler:
+        welt.modus.einschalten(str(anders), einrichten=einrichten)
+    assert not isinstance(fehler.value, fg.PocEinrichten)  # ohne Rückfrage
+    assert dateien(heim) == davor and not (heim / ".git").exists() and welt.forge.status()["angeheftet"] is False
+
+
+@pytest.mark.parametrize("einrichten", [False, True])
+def test_poc_p1_wurzel_in_anderer_schreibweise_wird_abgelehnt(welt, monkeypatch, einrichten):
+    wurzel = welt.tmp / "wurzel"
+    wurzel.mkdir()
+    anders = welt.tmp / "WURZEL"
+    if not anders.exists() or not os.path.samefile(anders, wurzel):
+        pytest.skip("Dieses Dateisystem unterscheidet Groß- und Kleinschreibung: „WURZEL“ ist dort ein anderer Ordner")
+    monkeypatch.setattr(fg, "dateisystem_wurzel", lambda pfad: wurzel)  # die Wurzel liegt im Test unter tmp_path
+    with pytest.raises(fg.ForgeFehler, match="Wurzel des Dateisystems") as fehler:
+        welt.modus.einschalten(str(anders), einrichten=einrichten)
+    assert not isinstance(fehler.value, fg.PocEinrichten) and list(wurzel.iterdir()) == []
+
+
+def test_poc_p1_echte_wurzel_und_benutzerordner_ohne_bestaetigung(welt):
+    """Nur lesend, ohne Bestätigung: Die echte Wurzel des Dateisystems wird als solche erkannt."""
+    assert fg.dateisystem_wurzel(welt.tmp.resolve()) == Path(welt.tmp.resolve().anchor)
+    with pytest.raises(fg.ForgeFehler, match="Wurzel des Dateisystems|Git-Repo") as fehler:
+        welt.forge.pruefe_ordner(welt.tmp.resolve().anchor)
+    assert not isinstance(fehler.value, fg.PocEinrichten)
+
+
+def test_poc_bj2_ds_store_kommt_nie_in_den_ersten_commit(welt):
+    p = welt.tmp / "ordner"
+    p.mkdir()
+    (p / "a.py").write_text("print('a')\n", encoding="utf-8")
+    (p / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+    (p / "unter").mkdir()
+    (p / "unter" / ".DS_Store").write_bytes(b"\x00")
+    with pytest.raises(fg.PocEinrichten) as frage:
+        welt.modus.einschalten(str(p))
+    # P4: gezählt wird, was im Ordner liegt - ohne .DS_Store, auch in Unterordnern
+    assert frage.value.auskunft == {"pfad": str(p.resolve()), "leer": False, "dateien": 1, "mehr": False}
+    welt.modus.einschalten(str(p), einrichten=True)
+    assert welt.forge.warte()
+    assert sorted(git(p, "show", "--name-only", "--format=", "HEAD").splitlines()) == ["CLAUDE.md", "a.py"]
+    assert git(p, "status", "--porcelain") == ""
+    (p / ".DS_Store").write_bytes(b"vom Finder geaendert")  # eine geänderte .DS_Store danach
+    assert git(p, "status", "--porcelain") == ""
+    liste = (p / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+    assert liste.count(".forge/") == 1 and liste.count(".DS_Store") == 1
+    welt.forge.bestaetigen()
+    assert sende(welt, "ATTRAPPE AENDERE a.py: # x")["zustand"] == fg.ERLEDIGT
+
+
+def test_poc_p3_leerer_ordner_bekommt_die_zeile_auch_ohne_ds_store(welt):
+    p = ordner_ohne_git(welt, inhalt=False)
+    welt.modus.einschalten(str(p), einrichten=True)
+    assert (p / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines().count(".DS_Store") == 1
+    (p / ".DS_Store").write_bytes(b"spaeter vom Finder")
+    assert git(p, "status", "--porcelain") == ""
+    assert sende(welt, "ATTRAPPE AENDERE gruss.py: x")["zustand"] == fg.ERLEDIGT  # „Run“ bleibt frei
