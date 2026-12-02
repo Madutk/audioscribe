@@ -263,6 +263,19 @@ $('fLoesen').onclick = async () => {
 
 // --- Gespraech ----------------------------------------------------------------------------
 
+/** Die Antwort fuer die Anzeige: ohne den jeweils letzten Block der ausgewerteten Namen (forge-start, forge-fragen,
+ *  forge-ablehnung) - ihr Inhalt steht als Vorschlag, Fragenliste oder Grund daneben. Ein nicht ausgewerteter Block
+ *  bleibt Text. Wie ui/forge.py: ohne_bloecke. */
+function ohneBloecke(text, namen) {
+  let aus = text;
+  for (const name of namen) {
+    const funde = [...aus.matchAll(new RegExp('```' + name + '[ \\t]*\\r?\\n[\\s\\S]*?```[ \\t]*\\n?', 'g'))];
+    const letzter = funde[funde.length - 1];
+    if (letzter) aus = aus.slice(0, letzter.index) + aus.slice(letzter.index + letzter[0].length);
+  }
+  return aus.trim();
+}
+
 function nachrichtHtml(n) {
   const teile = [`<header>${badge(n.zustand)}${n.build ? `<span class="badge build">${esc(tr('Build'))}</span>` : ''}<span>${esc(zeit(n.zeit))}</span>`
     + (n.commit ? `<span>${esc(tr('Commit'))} <code>${esc(kurz(n.commit))}</code></span>` : '')
@@ -281,7 +294,7 @@ function nachrichtHtml(n) {
     teile.push(`<div class="forge-zeilen" translate="no">${werkzeug.map((l) =>
       `<div class="${esc(l.art)}">${l.art === 'verweigert' ? esc(tr('Verweigert:')) + ' ' : ''}${esc(l.text)}</div>`).join('')}</div>`);
   }
-  const antwort = n.zeilen.filter((l) => l.art === 'agent').map((l) => l.text).join('\n');
+  const antwort = ohneBloecke(n.zeilen.filter((l) => l.art === 'agent').map((l) => l.text).join('\n'), n.ausgewertet || []);
   if (antwort) teile.push(`<div class="forge-antwort" translate="no">${esc(antwort)}</div>`);
   if (n.dateien.length) {
     teile.push(`<p class="forge-fakten">${esc(tr('Geändert:'))} ${n.dateien.map((d) => `<code>${esc(d)}</code>`).join(', ')}</p>`);

@@ -357,6 +357,18 @@ def _letzter_block(name: str, antwort: str) -> object:
         return None
 
 
+def ohne_bloecke(antwort: str, namen: Sequence[str]) -> str:
+    """Die Antwort für die **Anzeige**: ohne den jeweils letzten Block der genannten Namen - das sind
+    die ausgewerteten; ihr Inhalt steht als Vorschlag, Fragenliste oder Grund daneben. Ein nicht
+    ausgewerteter Block bleibt Text. Gespeichert und weitergegeben wird die Antwort unverändert."""
+    text = antwort or ""
+    for name in namen:
+        funde = list(re.finditer(r"```" + re.escape(name) + r"[ \t]*\r?\n.*?```[ \t]*\n?", text, re.S))
+        if funde:
+            text = text[: funde[-1].start()] + text[funde[-1].end() :]
+    return text.strip()
+
+
 def fragen_block(antwort: str) -> list[str]:
     """Die Fragen aus dem letzten Block ``forge-fragen``: höchstens die ersten drei, je einzeilig
     und höchstens 200 Zeichen. Leer, wenn es keinen lesbaren Block mit einer Frage gibt."""
@@ -646,8 +658,13 @@ class Forge:
         if starten and stand.zustand != EINLESEN:
             # Ein Anheften von vor REQ-21: Ausschlusszeile und Altbestand nachziehen. Geht das gerade
             # nicht (Ordner fehlt), versucht es das nächste Schreiben des Aufgehobenen noch einmal.
-            with contextlib.suppress(ForgeFehler):
-                self._richte_ablage_ein(Path(stand.projekt))
+            try:
+                self._pruefe_ablage(stand.projekt)
+            except ForgeFehler as exc:
+                self._meldung = str(exc)  # nichts gelesen, nichts geschrieben - der Status nennt den Grund
+            else:
+                with contextlib.suppress(ForgeFehler):
+                    self._richte_ablage_ein(Path(stand.projekt))
         aufgehoben = self._lies_bestand(stand.projekt)
         if aufgehoben is not None:
             self._geaendert, self._bestand_commit = aufgehoben["geaendert"], aufgehoben["commit"]
@@ -678,6 +695,33 @@ class Forge:
     def _forge_ordner(self, projekt: str | Path) -> Path:
         """``<Projekt>/.forge`` - dort liegt, was Forge über das Projekt aufhebt (REQ-21, Kriterium 8)."""
         return Path(projekt) / FORGE_ORDNER
+
+    def _pruefe_ablage(self, projekt: str | Path) -> None:
+        """Forge liest und schreibt ``.forge/bestand.json`` nur im Projekt selbst (REQ-17, Kriterium
+        18): ``<Projekt>/.forge`` muss ein echtes Verzeichnis sein (kein Symlink, keine Datei) oder
+        fehlen, ``bestand.json`` darin eine gewöhnliche Datei (kein Symlink) oder fehlen. Sonst
+        ``ForgeFehler`` mit Grund - ein Symlink führte aus dem Projekt hinaus."""
+        ordner = self._forge_ordner(projekt)
+        try:
+            if os.path.lexists(ordner) and (ordner.is_symlink() or not ordner.is_dir()):
+                raise ForgeFehler(
+                    tr(
+                        "„.forge“ im Projekt ist kein gewöhnlicher Ordner (Symlink oder Datei) – dort legt "
+                        "Forge nichts ab: {pfad}",
+                        pfad=ordner,
+                    )
+                )
+            datei = ordner / BESTAND_DATEI
+            if os.path.lexists(datei) and (datei.is_symlink() or not datei.is_file()):
+                raise ForgeFehler(
+                    tr(
+                        "„.forge/bestand.json“ im Projekt ist keine gewöhnliche Datei (Symlink oder Ordner) – "
+                        "Forge liest und schreibt sie nicht: {pfad}",
+                        pfad=datei,
+                    )
+                )
+        except OSError as exc:
+            raise ForgeFehler(tr("„.forge“ im Projekt ließ sich nicht prüfen: {fehler}", fehler=exc)) from exc
 
     def _alt_ordner(self, projekt: str | Path) -> Path:
         """Altbestand bis ``6ee59e5``: der Ordner der Kennung im Konfigurationsordner."""
@@ -714,7 +758,9 @@ class Forge:
         """Vor dem ersten Lesen oder Schreiben des Aufgehobenen: die Ausschlusszeile eintragen und
         Altbestand übernehmen (REQ-21, Kriterium 10). Liegt im Projekt noch kein
         ``.forge/bestand.json``, geht der Inhalt des Altbestands unverändert dorthin; danach - und
-        ebenso, wenn beides vorliegt - wird der Ordner der Kennung im Konfigurationsordner gelöscht."""
+        ebenso, wenn beides vorliegt - wird der Ordner der Kennung im Konfigurationsordner gelöscht.
+        Führt ``.forge`` über einen Symlink aus dem Projekt hinaus, wird nichts angefasst (``ForgeFehler``)."""
+        self._pruefe_ablage(projekt)
         self._trage_ausschluss_ein(projekt)
         alt = self._alt_ordner(str(projekt))
         if alt.is_dir():
@@ -737,7 +783,11 @@ class Forge:
     def _lies_bestand(self, projekt: str | Path) -> dict | None:
         """Das Aufgehobene zu einem Projektordner (``<Projekt>/.forge/bestand.json``) - ``None``,
         wenn es keines gibt oder es nicht lesbar ist. Eine leere Zusammenfassung ist lesbar: Ein
-        neues POC hat keine (REQ-21, Kriterium 6)."""
+        neues POC hat keine (REQ-21, Kriterium 6). Über einen Symlink wird nie gelesen."""
+        try:
+            self._pruefe_ablage(projekt)
+        except ForgeFehler:
+            return None
         try:
             daten = json.loads((self._forge_ordner(projekt) / BESTAND_DATEI).read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -794,8 +844,15 @@ class Forge:
         }
         try:
             ordner = self._forge_ordner(stand.projekt)
+            # Unmittelbar vor jedem Schreiben - auch der Zwischendatei: nie über einen Symlink hinaus.
+            self._pruefe_ablage(stand.projekt)
             ordner.mkdir(exist_ok=True)
+            self._pruefe_ablage(stand.projekt)
             _atomar(ordner / BESTAND_DATEI, json.dumps(daten, ensure_ascii=False, indent=2) + "\n")
+        except ForgeFehler as exc:
+            if streng:
+                raise
+            self._meldung = str(exc)  # der Status nennt den Grund; geschrieben wurde nichts
         except OSError:
             if streng:
                 raise
@@ -847,10 +904,9 @@ class Forge:
         """Das Wenige, das die Zeile im Souffleur von Forge braucht - ohne Standbilder und Verlauf."""
         with self._lock:
             # REQ-21, Kriterium 18: die Werkzeugschritte des laufenden Einlesens - Zahl und letzter.
-            schritte = [z["text"] for z in self._einlesen["zeilen"] if z["art"] == "werkzeug"]
             return {
-                "einlesen_schritte": len(schritte),
-                "einlesen_schritt": schritte[-1] if schritte else None,
+                "einlesen_schritte": int(self._einlesen.get("schritte") or 0),
+                "einlesen_schritt": self._einlesen.get("schritt"),
                 "angeheftet": self._stand is not None,
                 "zustand": self._stand.zustand if self._stand is not None else None,
                 "arbeit": self._arbeit,
@@ -865,6 +921,16 @@ class Forge:
             stand = self._stand
             eintrag = next((n for n in stand.nachrichten if n["id"] == nachricht_id), None) if stand else None
             return self._nachricht_status(eintrag) if eintrag is not None else None
+
+    def nachricht_nach(self, nachricht_id: str) -> str | None:
+        """Die Kennung der ersten Nachricht, die nach der genannten gesendet wurde - ``None``, wenn
+        es keine gibt (oder die genannte nicht mehr)."""
+        with self._lock:
+            kennungen = [n["id"] for n in self._stand.nachrichten] if self._stand is not None else []
+        if nachricht_id not in kennungen:
+            return None
+        stelle = kennungen.index(nachricht_id)
+        return kennungen[stelle + 1] if stelle + 1 < len(kennungen) else None
 
     def marken(self) -> list[dict]:
         """Standbilder der laufenden Live-Sitzung (``name``, ``t``), älteste zuerst."""
@@ -1385,6 +1451,8 @@ class Forge:
             )
         # Vor jedem Git-Aufruf, der Dateien anfasst: Filter und Ähnliches liefen sonst schon bei 'status'.
         self._pruefe_git_konfiguration(pfad)
+        # Nachtrag 1 zu WP-21: ``.forge`` darf nicht über einen Symlink aus dem Projekt hinausführen.
+        self._pruefe_ablage(pfad)
         try:
             self.git(pfad, "rev-parse", "--verify", "-q", "HEAD")
         except GitFehler as exc:
@@ -1806,6 +1874,13 @@ class Forge:
                     info["dateien"] = dateien
                     info["fragen"] = fragen if zustand == RUECKFRAGE else []
                     info["ablehnung"] = ablehnung if zustand == ABGELEHNT else None
+                    info["ausgewertet"] = (
+                        ["forge-fragen"]
+                        if zustand == RUECKFRAGE
+                        else ["forge-ablehnung"]
+                        if zustand == ABGELEHNT
+                        else []
+                    )
                     if zustand in (ERLEDIGT, OHNE_AENDERUNG) and self._stand is not None:
                         # REQ-21, Kriterium 11: der Startbefehl aus der Antwort - nur als Angebot, und
                         # nur, wenn er gültig ist und noch nicht in der Liste steht.
@@ -1814,6 +1889,7 @@ class Forge:
                             b.get("befehl") == vorschlag["befehl"] for b in self._stand.startbefehle
                         ):
                             info["vorschlag"] = vorschlag
+                            info["ausgewertet"] = ["forge-start"]
                     if zustand == ERLEDIGT and commit and self._stand is not None:
                         self._vermerke_commit(betreff(auftrag["nachricht"]), dateien, commit)
                     if meldung is not None:
@@ -1998,6 +2074,10 @@ class Forge:
                     # Die Antwort für die Auswertung der Blöcke - auch wenn der Verlauf schon voll ist.
                     ergebnis.setdefault("agent", deque(maxlen=ANTWORT_ZEILEN)).append(text)
                 with self._lock:
+                    if art == "werkzeug":
+                        # Zahl und letzter Schritt - unabhängig von der Obergrenze des Verlaufs.
+                        ziel["schritte"] = int(ziel.get("schritte") or 0) + 1
+                        ziel["schritt"] = text
                     if len(ziel["zeilen"]) < _MAX_VERLAUF:
                         ziel["zeilen"].append({"art": art, "text": text})
             code = proc.wait()
@@ -2117,6 +2197,9 @@ def _leere_info() -> dict:
         "vorschlag": None,  # Startbefehl aus der Antwort, bis der Moderator ihn übernimmt
         "trotzdem": None,  # nach ``abgelehnt``: Kennung der Nachricht „Trotzdem bauen“ (je Ablehnung eine)
         "trotzdem_von": None,  # diese Nachricht ist ein „Trotzdem bauen“ zu jener
+        "ausgewertet": [],  # Namen der Blöcke, die Forge aus der Antwort ausgewertet hat (die Anzeige lässt sie weg)
+        "schritte": 0,  # Werkzeugschritte des Laufs - gezählt auch über die Obergrenze des Verlaufs hinaus
+        "schritt": None,  # der letzte davon
     }
 
 
@@ -2351,5 +2434,6 @@ __all__ = [
     "ForgeFehler",
     "build_forge_argv",
     "haenge_routen_an",
+    "ohne_bloecke",
     "play_env",
 ]

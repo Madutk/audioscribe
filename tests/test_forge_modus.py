@@ -3430,19 +3430,39 @@ def test_poc_ak_schrittzahl_und_letzter_schritt_waehrend_des_baus(welt):
     welt.segmente[60] = seg(60, "Bitte ATTRAPPE SCHRITTE 4 einbauen.")
     assert welt.modus.an_forge(60)["neu"]
     stand = welt.vorschau()
-    beginn = time.monotonic()
     nid = welt.modus.run(stand["paket"]["fassung"])
     status = welt.modus.status()["status"]  # vor dem ersten Schritt: Der Kindprozess startet erst
     assert status["art"] == "baut" and status["schritte"] == 0 and status["schritt"] is None
-    time.sleep(max(0.0, 2.5 - (time.monotonic() - beginn)))
-    status = welt.modus.status()["status"]
-    assert status["art"] == "baut" and status["schritte"] in (2, 3) and status["schritt"] == "Read: gruss.py"
-    # Kriterium 21: derselbe Schritt wie im Forge-Fenster, im selben Augenblick gelesen.
-    werkzeug = [z["text"] for z in welt.forge.nachricht(nid)["zeilen"] if z["art"] == "werkzeug"]
-    assert status["schritte"] <= len(werkzeug) <= status["schritte"] + 1 and werkzeug[-1] == status["schritt"]
+
+    def beide() -> tuple[dict, list[str]]:
+        """Karte und Forge-Fenster, unmittelbar nacheinander gelesen."""
+        karte = welt.modus.status()["status"]
+        fenster = [z["text"] for z in welt.forge.nachricht(nid)["zeilen"] if z["art"] == "werkzeug"]
+        return karte, fenster
+
+    # Nicht an der Uhr: warten, bis mindestens ein Schritt gemeldet ist ...
+    assert warte(lambda: welt.modus.status()["status"].get("schritte", 0) >= 1)
+    # ... dann zeigen Karte und Forge-Fenster dieselbe Zahl und denselben Schritt (Kriterium 21) ...
+    gleich: list[tuple[dict, list[str]]] = []
+
+    def stimmen_ueberein() -> bool:
+        karte, fenster = beide()
+        if karte.get("art") == "baut" and karte["schritte"] == len(fenster) >= 1:
+            gleich.append((karte, fenster))
+            return True
+        return False
+
+    assert warte(stimmen_ueberein, timeout=5)
+    karte, fenster = gleich[0]
+    assert karte["schritt"] == fenster[-1] == "Read: gruss.py"
+    erste = karte["schritte"]
+    assert 1 <= erste < 4
+    # ... und die Zahl steigt danach.
+    assert warte(lambda: welt.modus.status()["status"].get("schritte", 0) > erste)
     assert welt.forge.warte()
     n = welt.forge.nachricht(nid)
-    assert n["zustand"] == fg.OHNE_AENDERUNG and sum(1 for z in n["zeilen"] if z["art"] == "werkzeug") == 4
+    assert n["zustand"] == fg.OHNE_AENDERUNG and n["schritte"] == 4
+    assert sum(1 for z in n["zeilen"] if z["art"] == "werkzeug") == 4
     assert git(p, "status", "--porcelain") == "" and "schritte" not in welt.modus.status()["status"]
 
 
@@ -3471,13 +3491,29 @@ def test_poc_18_schritt_und_schrittzahl_beim_einlesen(welt):
     assert welt.forge.warte()
     nachher = welt.modus.status()
     assert nachher["status"]["art"] == "unbestaetigt" and nachher["hinweis_schritt"] is None
-    # Als zweite Zeile (neben einem Ergebnis oder einem anderen Zustand) trägt der Block dasselbe.
+    # Als zweite Zeile (hier: neben der offenen Vorschau) trägt der Block dasselbe.
+    welt.starte_sitzung()
+    assert welt.modus.an_forge(4)["neu"]
+    assert welt.vorschau()["zustand"] == fm.VORSCHAU
     welt.forge.neu_einlesen()
-    assert warte(lambda: welt.modus.status()["hinweis_schritte"] == 2 or not welt.forge.arbeitet())
-    block = welt.modus.status()
-    if welt.forge.arbeitet():
-        assert block["status"]["art"] == "einlesen" or block["hinweis"] == "einlesen"
+    gesehen: list[dict] = []
+
+    def zwei_schritte_als_hinweis() -> bool:
+        block = welt.modus.status()
+        if block["hinweis_schritte"] == 2:
+            gesehen.append(block)
+            return True
+        return False
+
+    assert warte(zwei_schritte_als_hinweis)
+    block = gesehen[0]
+    assert block["zustand"] == fm.VORSCHAU and block["hinweis"] == "einlesen" and block["hinweis_seit"]
+    assert block["hinweis_schritt"] == "Read: gruss.py" and block["status"]["art"] != "einlesen"
     assert welt.forge.warte()
+    nachher = welt.modus.status()
+    assert (
+        nachher["hinweis"] == "unbestaetigt" and nachher["hinweis_schritte"] == 0 and nachher["hinweis_schritt"] is None
+    )
 
 
 def test_poc_karte_zeigt_fortschritt_balken_und_bricht_um():
@@ -3503,3 +3539,141 @@ def test_poc_karte_zeigt_fortschritt_balken_und_bricht_um():
     assert "white-space: nowrap" not in regel
     assert "@media (prefers-reduced-motion: reduce) { .sf-forge-balken > i { animation: none;" in css
     assert "animation: sf-forge-lauf" in css and "@keyframes sf-forge-lauf" in css
+
+
+# --- Nachtrag 1 zu WP-21: N2 (ar, as), N3, N4, N6 in der Souffleur-Karte -------------------------
+
+
+def test_poc_ar_karte_folgt_der_antwort_im_forge_fenster(welt):
+    p, _nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    assert welt.modus.status()["zustand"] == fm.KLAERUNG
+    commits = git(p, "rev-list", "--count", "HEAD")
+    nid2 = welt.forge.run("ATTRAPPE LANGSAM gruss.py")  # gewöhnliche Nachricht im Forge-Fenster, läuft noch
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BAUT and s["status"]["art"] == "baut"  # die Zeile folgt dem Lauf
+    assert welt.zustaende() == {"W1": wm.IM_BAU, "W2": wm.IM_BAU}
+    with pytest.raises(fg.ForgeFehler, match="keine Klärung"):
+        welt.modus.klaerung_run("zu spät")
+    welt.forge.stop()
+    assert welt.forge.warte() and welt.forge.nachricht(nid2)["zustand"] == fg.ABGEBROCHEN
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"]["zustand"] == "abgebrochen"
+    assert welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN}  # REQ-18, Kriterium 28
+    assert git(p, "rev-list", "--count", "HEAD") == commits
+
+
+def test_poc_ar_antwort_im_forge_fenster_baut_und_uebergibt_die_wuensche(welt):
+    p, _nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    assert welt.modus.status()["zustand"] == fm.KLAERUNG
+    commits = int(git(p, "rev-list", "--count", "HEAD"))
+    nid2 = welt.forge.run("ATTRAPPE AENDERE gruss.py: y")
+    assert welt.forge.warte() and welt.forge.nachricht(nid2)["zustand"] == fg.ERLEDIGT
+    s = welt.modus.status()  # erst jetzt gefragt: Der Lauf ist schon zu Ende
+    assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"]["zustand"] == "erledigt"
+    assert s["status"]["ergebnis"]["dateien"] == 1
+    assert welt.zustaende() == {"W1": wm.UEBERGEBEN, "W2": wm.UEBERGEBEN}
+    kinder_vorher = welt.kindstarts
+    with pytest.raises(fg.ForgeFehler, match="keine Klärung"):
+        welt.modus.klaerung_run("aus der CSV")  # baut dasselbe Paket nicht noch einmal
+    with pytest.raises(fg.ForgeFehler, match="keine Klärung"):
+        welt.modus.klaerung_verwerfen()
+    assert welt.kindstarts == kinder_vorher
+    assert int(git(p, "rev-list", "--count", "HEAD")) == commits + 1  # genau ein neuer Commit
+    assert git(p, "status", "--porcelain") == ""
+
+
+def test_poc_as_antwort_im_forge_fenster_ohne_aenderung_macht_die_wuensche_offen(welt):
+    p, _nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    assert welt.modus.status()["zustand"] == fm.KLAERUNG
+    nid2 = welt.forge.run("ATTRAPPE ANTWORTE")
+    assert welt.forge.warte() and welt.forge.nachricht(nid2)["zustand"] == fg.OHNE_AENDERUNG
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"]["zustand"] == "ohne_aenderung"
+    assert welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN}
+    assert git(p, "log", "--format=%s") == "forge: new POC"
+    assert kennungen(welt.vorschau()) == ["W1", "W2"]
+
+
+def test_poc_n3_verwerfen_waehrend_des_starts_wird_abgelehnt(welt):
+    """Die Reihenfolge ist erzwungen: „Verwerfen“ trifft genau zwischen der Prüfung der Klärung und
+    dem Start des Laufs ein. Es wird abgelehnt - der Lauf läuft, und die Zeile folgt ihm."""
+    _p, _nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    echt = welt.forge.run
+    dazwischen: list[str] = []
+
+    def run_mit_verwerfen(text, *args, **kw):
+        with pytest.raises(fg.ForgeFehler, match="startet gerade") as fehler:
+            welt.modus.klaerung_verwerfen()
+        dazwischen.append(str(fehler.value))
+        with pytest.raises(fg.ForgeFehler, match="startet gerade"):
+            welt.modus.klaerung_run("zweiter Klick")  # auch kein zweiter Start
+        return echt(text, *args, **kw)
+
+    welt.forge.run = run_mit_verwerfen
+    nid2 = welt.modus.klaerung_run("aus der CSV")
+    welt.forge.run = echt
+    assert len(dazwischen) == 1
+    s = welt.modus.status()
+    assert s["zustand"] in (fm.BAUT, fm.BEREIT) and welt.zustaende()["W1"] in (wm.IM_BAU, wm.UEBERGEBEN)
+    assert welt.forge.warte() and welt.forge.nachricht(nid2)["zustand"] == fg.ERLEDIGT
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"]["zustand"] == "erledigt"
+    assert welt.zustaende() == {"W1": wm.UEBERGEBEN, "W2": wm.UEBERGEBEN}
+
+
+def test_poc_n3_verwerfen_vor_dem_start_verhindert_den_lauf(welt):
+    _p, _nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    starts = welt.kindstarts
+    welt.modus.klaerung_verwerfen()
+    with pytest.raises(fg.ForgeFehler, match="keine Klärung"):
+        welt.modus.klaerung_run("zu spät")
+    assert welt.kindstarts == starts and welt.forge.arbeitet() is False
+    assert welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN} and welt.modus.status()["zustand"] == fm.BEREIT
+
+
+def test_poc_n3_abgelehnter_start_gibt_verwerfen_wieder_frei(welt):
+    p, _nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    (p / "von-hand.txt").write_text("x\n", encoding="utf-8")
+    with pytest.raises(fg.ForgeFehler, match="ungesicherte Änderungen"):
+        welt.modus.klaerung_run("egal")
+    (p / "von-hand.txt").unlink()
+    welt.modus.klaerung_verwerfen()  # nicht mehr gesperrt
+    assert welt.modus.status()["zustand"] == fm.BEREIT
+
+
+_KIND_VIELE_SCHRITTE_WARTET = """
+import json, os, sys, time
+a = json.loads(sys.stdin.readline())
+for i in range(1, 2501):
+    print(f"[Werkzeug] Read: datei-{i}.py")
+sys.stdout.flush()
+ende = time.time() + 30
+while not os.path.exists(os.path.join(os.path.dirname(a["projekt"]), "weiter")) and time.time() < ende:
+    time.sleep(0.05)
+print("[Agent] fertig", flush=True)
+"""
+
+
+def test_poc_n4_karte_zaehlt_ueber_2000_verlaufszeilen_hinaus(welt):
+    p = welt.projekt()
+    welt.einschalten(p)
+    welt.starte_sitzung()
+    assert welt.modus.an_forge(4)["neu"]
+    stand = welt.vorschau()
+    welt.ersatz_kind(_KIND_VIELE_SCHRITTE_WARTET)
+    nid = welt.modus.run(stand["paket"]["fassung"])
+    assert warte(lambda: welt.modus.status()["status"].get("schritte") == 2500)
+    status = welt.modus.status()["status"]
+    assert status["art"] == "baut" and status["schritt"] == "Read: datei-2500.py"
+    assert len(welt.forge.nachricht(nid)["zeilen"]) == 2000  # der Verlauf selbst bleibt begrenzt
+    (p.parent / "weiter").write_text("", encoding="utf-8")
+    assert welt.forge.warte()
+    assert welt.modus.status()["zustand"] == fm.BEREIT
+
+
+def test_poc_n6_ergebnis_der_karte_ohne_rohen_startblock(welt):
+    _p, nid = build_im_poc(welt, "ATTRAPPE START python gruss.py")
+    n = welt.forge.nachricht(nid)
+    assert "```forge-start" in antwort(n) and n["ausgewertet"] == ["forge-start"]  # die Antwort selbst bleibt ganz
+    ergebnis = welt.modus.status()["status"]["ergebnis"]
+    assert ergebnis["startbefehl"] is True and ergebnis["antwort"] == "Attrappe: gebaut."

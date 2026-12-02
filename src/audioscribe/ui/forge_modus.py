@@ -40,7 +40,7 @@ from audioscribe.models import format_timecode
 from audioscribe.souffleur import forge_analyse as analyse_modul
 from audioscribe.souffleur import wuensche as wm
 from audioscribe.souffleur.ki import KiFehler
-from audioscribe.ui.forge import ABGELEHNT, ERLEDIGT, LAEUFT, MAX_BILDER, RUECKFRAGE, Forge, ForgeFehler
+from audioscribe.ui.forge import ABGELEHNT, ERLEDIGT, LAEUFT, MAX_BILDER, RUECKFRAGE, Forge, ForgeFehler, ohne_bloecke
 
 BEREIT = "bereit"
 ANALYSIERT = "analysiert"
@@ -179,6 +179,10 @@ class ForgeModus:
         # REQ-21: Die Build-Nachricht endete ``rueckfrage`` oder ``abgelehnt`` - das Paket bleibt
         # gehalten: wie ``_build``, dazu ``art``, ``fragen`` und ``grund``. Nur im Speicher.
         self._klaerung: dict | None = None
+        # „Run“ bzw. „Trotzdem bauen“ der Klärung startet gerade: Bis die Zeile den Lauf übernommen
+        # hat (oder Forge abgelehnt hat), wird „Verwerfen“ abgelehnt - sonst liefe der Agent, während
+        # die Zeile ``bereit`` zeigt.
+        self._klaerung_startet = False
         self._ergebnis: dict | None = None  # Ergebnis des letzten Builds, bis zum nächsten „Build“
         self._meldung: str | None = None  # warum die letzte Analyse scheiterte
         self._gekuerzt = False  # die letzte Analyse nahm nur die jüngsten 60 Minuten
@@ -486,15 +490,19 @@ class ForgeModus:
         with self._lock:
             build, klaerung = self._build, self._klaerung
         if build is None:
-            if klaerung is not None and klaerung["art"] == ABGELEHNT:
-                # „Trotzdem bauen“ wurde im Forge-Fenster gedrückt: Die Zeile folgt dem neuen Lauf.
-                n = self.forge.nachricht(klaerung["nachricht"])
-                folge = n.get("trotzdem") if n is not None else None
-                if folge:
-                    with self._lock:
-                        if self._klaerung is klaerung:
-                            self._uebernimm_build(folge, klaerung)
-            return
+            if klaerung is None:
+                return
+            # Im Forge-Fenster wurde in der Klärung eine Nachricht gesendet (eine gewöhnliche Antwort
+            # oder „Trotzdem bauen“): Die Zeile folgt diesem Lauf wie einem Lauf aus der Karte - mit
+            # dem gehaltenen Paket (Nachtrag 1 zu WP-21, N2).
+            folge = self.forge.nachricht_nach(klaerung["nachricht"])
+            if folge is None:
+                return
+            with self._lock:
+                if self._klaerung is not klaerung:
+                    return
+                self._uebernimm_build(folge, klaerung)
+                build = self._build
         n = self.forge.nachricht(build["nachricht"])
         if n is not None and n["zustand"] == LAEUFT:
             return
@@ -516,6 +524,9 @@ class ForgeModus:
             self._zustand = BEREIT
             erledigt = n is not None and n["zustand"] == ERLEDIGT
             antwort = "\n".join(z["text"] for z in n["zeilen"] if z["art"] == "agent") if n is not None else ""
+            if n is not None:
+                # Ein ausgewerteter Block (Startvorschlag) steht nicht roh im Ergebnis (Nachtrag 1, N6).
+                antwort = ohne_bloecke(antwort, n.get("ausgewertet") or ())
             self._ergebnis = {
                 "nachricht": build["nachricht"],
                 "zustand": n["zustand"] if n is not None else None,
@@ -658,6 +669,10 @@ class ForgeModus:
                     if klaerung["art"] == ABGELEHNT
                     else tr("Der Agent hat Fragen gestellt – „Run“ oder „Verwerfen“.")
                 )
+            if self._klaerung_startet:
+                raise ForgeFehler(tr("Der Lauf der Klärung startet gerade."))
+            # In einem Schritt mit der Prüfung: Ab hier greift „Verwerfen“ nicht mehr dazwischen.
+            self._klaerung_startet = True
             return klaerung
 
     def _nach_klaerung(self, klaerung: dict, starte: Callable[[], str]) -> str:
@@ -665,11 +680,14 @@ class ForgeModus:
         ab, bleibt die Klärung mit dem Grund stehen."""
         try:
             nachricht_id = starte()
-        except ForgeFehler as exc:
+        except BaseException as exc:
             with self._lock:
-                self._grund = str(exc)
+                self._klaerung_startet = False
+                if isinstance(exc, ForgeFehler):
+                    self._grund = str(exc)
             raise
         with self._lock:
+            self._klaerung_startet = False
             if self._klaerung is klaerung:
                 self._uebernimm_build(nachricht_id, klaerung)
         return nachricht_id
@@ -678,8 +696,12 @@ class ForgeModus:
         """„Run“ nach Fragen - mit oder ohne Antwort: dasselbe Paket als neue Nachricht, ergänzt um
         die Fragen, die Antwort des Moderators und die Anweisung, jetzt zu bauen (Kriterium 15)."""
         klaerung = self._klaerung_der_art(RUECKFRAGE)
-        text = klaerung_nachricht(klaerung["wuensche"], klaerung["fragen"], antwort)
-        return self._nach_klaerung(klaerung, lambda: self.forge.run(text, build_bilder=klaerung["bilder"]))
+
+        def starte() -> str:
+            text = klaerung_nachricht(klaerung["wuensche"], klaerung["fragen"], antwort)
+            return self.forge.run(text, build_bilder=klaerung["bilder"])
+
+        return self._nach_klaerung(klaerung, starte)
 
     def klaerung_trotzdem(self) -> str:
         """„Trotzdem bauen“ nach einer Ablehnung: derselbe Auftrag noch einmal, mit dem Zusatz von
@@ -694,6 +716,9 @@ class ForgeModus:
             klaerung = self._klaerung
             if self._zustand != KLAERUNG or klaerung is None:
                 raise ForgeFehler(tr("Es steht keine Klärung an."))
+            if self._klaerung_startet:
+                # „Run“ bzw. „Trotzdem bauen“ ist schon unterwegs: Der Lauf läuft (oder wird gleich abgelehnt).
+                raise ForgeFehler(tr("Der Lauf der Klärung startet gerade."))
             self._klaerung = None
             self._zustand = BEREIT
             self._seit = None
@@ -735,13 +760,13 @@ class ForgeModus:
             with self._lock:
                 build = self._build
             n = self.forge.nachricht(build["nachricht"]) if build is not None else None
-            schritte = [z["text"] for z in n["zeilen"] if z["art"] == "werkzeug"] if n is not None else []
             # REQ-21, Kriterium 18: dazu die Zahl der bisherigen Schritte; ohne Schritt „denkt nach …“.
+            # Forge zählt sie unabhängig von der Obergrenze des Verlaufs (Nachtrag 1, N4).
             return {
                 "art": ART_BAUT,
                 "seit": seit,
-                "schritt": schritte[-1] if schritte else None,
-                "schritte": len(schritte),
+                "schritt": n["schritt"] if n is not None else None,
+                "schritte": int(n["schritte"]) if n is not None else 0,
             }, hinweis
         if zustand == KLAERUNG:
             with self._lock:
