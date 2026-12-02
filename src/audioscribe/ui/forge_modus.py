@@ -874,7 +874,10 @@ class ForgeModus:
         self.speicher.schliesse_diktate(self._uhr(), aufnahme_laeuft=laeuft)
         if self.speicher.hole_diktat_leer():
             with self._lock:
-                self._notiz = tr("Im Diktat wurde nichts mitgeschrieben.")
+                # Läuft schon das nächste Diktat, bleibt dessen Laufzeit stehen (Kriterium 1): Die
+                # Meldung des früheren verdrängt sie nicht.
+                if self._zustand != DIKTAT:
+                    self._notiz = tr("Im Diktat wurde nichts mitgeschrieben.")
 
     def diktat_start(self) -> None:
         """„Diktieren“: die Zeit der Sitzungsuhr merken, Zustand ``diktat``. Nur aus ``bereit`` oder

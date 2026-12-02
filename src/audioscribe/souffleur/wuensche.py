@@ -150,6 +150,9 @@ class _Diktat:
     bis: float | None = None
     block: int | None = None
     fertig: bool = False
+    # Zeilen der Mikrofonspur, die während des laufenden Diktats eingetroffen sind: So fällt keine
+    # aus dem Block, die genau im Augenblick von „Diktat beenden“ ankommt.
+    eingang: list[dict] = field(default_factory=list)
 
 
 def _diktat_zeile(segment: dict) -> DiktatZeile:
@@ -585,6 +588,11 @@ class Speicher:
             self._diktat = None
             diktat.bis = max(float(uhr), diktat.von)
             self._diktate.append(diktat)
+            # Was der Aufrufer von der Sitzung kopiert hat - und was seither eingetroffen ist
+            # (``zeile`` hat es unter derselben Sperre abgelegt); jede Zeile einmal.
+            je_id = {int(s["id"]): s for s in [*segmente, *diktat.eingang]}
+            segmente = list(je_id.values())
+            diktat.eingang = []
             zeilen = sorted(
                 (
                     _diktat_zeile(s)
@@ -616,6 +624,11 @@ class Speicher:
         start = float(segment.get("start") or 0.0)
         segment_id = int(segment["id"])
         with self._lock:
+            if self._diktat is not None and start >= self._diktat.von:
+                # Das Diktat läuft: Die Zeile wird beim Ende Teil des Blocks - auch wenn sie eintrifft,
+                # nachdem das Ende die Segmente der Sitzung schon kopiert hat.
+                self._diktat.eingang.append(dict(segment))
+                return
             for diktat in self._diktate:
                 assert diktat.bis is not None  # noqa: S101 - Typ-Verengung: nur beendete Diktate
                 if uhr is not None and uhr >= diktat.bis + MITSCHRIFT_S:

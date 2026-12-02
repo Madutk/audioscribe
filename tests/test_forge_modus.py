@@ -5200,6 +5200,59 @@ def test_d24_an_forge_an_anderen_zeilen_im_laufenden_diktat(welt):
     assert d.modus.status()["zustand"] == fm.DIKTAT
 
 
+def test_d25_zeile_im_augenblick_von_diktat_beenden_faellt_nicht_aus_dem_block(welt):
+    """Zeile 5 wird angeliefert, nachdem das Ende die Segmente der Sitzung gelesen hat und bevor das
+    Diktat als beendet gilt - die Reihenfolge ist erzwungen."""
+    d = DiktatWelt(welt)
+    d.kommt(1, 2, bei=15)
+    d.uhr.t = 18
+    d.modus.diktat_start()
+    d.kommt(3, 4, bei=33)
+    d.uhr.t = 50
+    echt = welt.speicher.beende_diktat
+
+    def erst_die_zeile(uhr, segmente):
+        assert 5 not in [s["id"] for s in segmente]  # die Kopie ist gelesen - Zeile 5 fehlt darin
+        d.sitzung.souffleur.beobachte(dz(5))  # jetzt trifft sie ein; das Diktat gilt noch als laufend
+        return echt(uhr, segmente)
+
+    welt.speicher.beende_diktat = erst_die_zeile
+    try:
+        d.modus.diktat_ende()
+    finally:
+        welt.speicher.beende_diktat = echt
+    assert d.bloecke() == [("D1", wm.OFFEN, [3, 5])]
+    assert welt.speicher.ist_diktiert(5) and 5 in welt.speicher.vergeben()
+    d.kommt(6, 7, 8, bei=55)  # innerhalb der Frist: Zeile 6 rückt nach, Zeile 8 beendet das Mitschreiben
+    assert d.bloecke() == [("D1", wm.OFFEN, [3, 5, 6])]
+    d.modus.zurueck()
+    welt.vorschau()
+    (auftrag,) = [a for a in d.ki.aufrufe if a.kontext["art"] == analyse_modul.ART]
+    assert [s["id"] for s in auftrag.kontext["segmente"]] == [1, 2, 4, 7, 8]  # in keiner Strecke von „Build“
+
+
+def test_d26_meldung_des_frueheren_diktats_verdraengt_die_laufzeit_nicht(welt):
+    d = DiktatWelt(welt)
+    d.kommt(1, 2, 3, bei=25)
+    d.uhr.t = 26
+    d.modus.aktion(d.modus.diktat_start)
+    d.kommt(4, bei=29)
+    d.uhr.t = 30
+    d.modus.aktion(d.modus.diktat_ende)
+    d.uhr.t = 35
+    d.modus.aktion(d.modus.diktat_start)
+    d.uhr.t = 51  # die Frist des ersten Diktats ist vorbei
+    for _ in range(2):
+        stand = d.modus.status()
+        assert stand["zustand"] == fm.DIKTAT and stand["mitschrift"] is False
+        assert stand["zeile"] == {
+            "text": "Diktat läuft seit 0:16",
+            "art": fm.Z_DIKTAT,
+            "verweis": None,
+            "balken": False,
+        }
+
+
 def test_d_anweisung_im_diktat_bleibt_daten_fuer_den_souffleur_und_text_fuer_den_agenten(welt):
     """Kriterium 21: Ein Diktat, das eine Anweisung an die KI enthält, ändert keinen Auftrag des Souffleurs
     (für ihn ist es Transkript) und erweitert keine Rechte des Agenten: Es steht einzeilig in der Nachricht."""
