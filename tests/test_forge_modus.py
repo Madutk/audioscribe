@@ -5171,6 +5171,35 @@ def test_d22_an_forge_an_einer_diktierten_zeile(welt):
     assert d.modus.an_forge(7) == {"neu": False, "meldung": "Zu dieser Zeile gibt es schon einen Wunsch."}
 
 
+def test_d23_an_forge_an_einer_mikrofonzeile_im_laufenden_diktat(welt):
+    d = DiktatWelt(welt)
+    d.kommt(1, 2, bei=15)
+    d.uhr.t = 18
+    d.modus.diktat_start()
+    d.kommt(3, bei=25)
+    assert d.modus.an_forge(3) == {"neu": False, "meldung": "Diese Zeile ist schon diktiert."}
+    assert welt.speicher.alle() == []
+    d.kommt(8, bei=80)
+    d.uhr.t = 50
+    d.modus.diktat_ende()
+    assert d.bloecke() == [("D1", wm.OFFEN, [3])] and welt.speicher.alle() == []
+
+
+def test_d24_an_forge_an_anderen_zeilen_im_laufenden_diktat(welt):
+    d = DiktatWelt(welt)
+    d.kommt(1, 2, bei=15)
+    d.uhr.t = 18
+    d.modus.diktat_start()
+    d.kommt(3, 4, bei=33)
+    assert d.modus.an_forge(4) == {"neu": True, "kennung": "W1", "meldung": ""}  # andere Spur
+    assert d.modus.an_forge(1) == {"neu": True, "kennung": "W2", "meldung": ""}  # Mikrofon, Beginn vor dem Diktat
+    assert [(w.herkunft, w.satz) for w in welt.speicher.alle()] == [
+        (wm.VON_HAND, DIKTAT_ZEILEN[4][2]),
+        (wm.VON_HAND, DIKTAT_ZEILEN[1][2]),
+    ]
+    assert d.modus.status()["zustand"] == fm.DIKTAT
+
+
 def test_d_anweisung_im_diktat_bleibt_daten_fuer_den_souffleur_und_text_fuer_den_agenten(welt):
     """Kriterium 21: Ein Diktat, das eine Anweisung an die KI enthält, ändert keinen Auftrag des Souffleurs
     (für ihn ist es Transkript) und erweitert keine Rechte des Agenten: Es steht einzeilig in der Nachricht."""

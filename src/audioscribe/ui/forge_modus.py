@@ -1041,8 +1041,14 @@ class ForgeModus:
         segment = self._segment(segment_id)
         if segment is None or not str(segment.get("text") or "").strip():
             raise ForgeFehler(tr("Diese Transkript-Zeile gibt es nicht."))
-        if self.speicher.ist_diktiert(segment_id):
+        seit = self.speicher.diktat_seit()
+        im_diktat = (
+            seit is not None and segment.get("track") == wm.SPUR_MIKROFON and float(segment.get("start") or 0.0) >= seit
+        )
+        if im_diktat or self.speicher.ist_diktiert(segment_id):
             # REQ-22, Kriterium 7: Die Zeile gehört oder gehörte zu einem Diktat-Block - kein Wunsch.
+            # Ebenso eine Zeile der Mikrofonspur, deren Beginn im laufenden Diktat liegt: Sie steht
+            # beim Ende im Block.
             return {"neu": False, "meldung": tr("Diese Zeile ist schon diktiert.")}
         wunsch = self.speicher.von_hand({**segment, "id": segment_id})
         if wunsch is None:
