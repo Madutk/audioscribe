@@ -2990,7 +2990,7 @@ def test_poc_ab_ac_ablehnen_und_trotzdem_bauen(umg):
     )
     assert "```forge-ablehnung" not in zusatz
     erster = agent_forge.ForgeAuftrag.aus_dict(auftraege[-2])
-    assert "Ablehnen ist in diesem Lauf erlaubt" in agent_forge.system_zusatz(erster)
+    assert "dann lehnst du ab" in agent_forge.system_zusatz(erster)  # verlangt, nicht nur erlaubt (Nachtrag 2)
     assert "höchstens 300 Zeichen" in agent_forge.system_zusatz(erster)
     assert agent_forge.nachricht_prompt(erster) == "ATTRAPPE ABLEHNEN"
     assert nachricht(forge, n["id"])["trotzdem"] == nid
@@ -3368,3 +3368,57 @@ def test_poc_n4_schritte_zaehlen_ueber_die_obergrenze_des_verlaufs(umg):
     assert len(n["zeilen"]) == 2000  # der Verlauf im Fenster bleibt begrenzt
     assert n["schritte"] == 2500 and n["schritt"] == "Read: datei-2500.py"
     assert antwort(n) == "" and n["zustand"] == fg.OHNE_AENDERUNG  # die Antwortzeile passte nicht mehr in den Verlauf
+
+
+# --- Nachtrag 2 zu WP-21: Der Auftrag verlangt die Ablehnung (Kriterium 16, geändert) -----------
+
+_VERLANGT = {
+    "de": (
+        "Lässt sich aus der Nachricht nichts Vernünftiges bauen und darfst du in diesem Lauf nicht fragen, dann "
+        "lehnst du ab – du erfindest kein Thema und stellst keine Fragen. Darfst du fragen, fragst du.",
+        "In diesem Lauf darfst du fragen: Lässt die Nachricht kein Vorhaben erkennen, fragst du.",
+        "In diesem Lauf darfst du nicht fragen: Lässt die Nachricht kein Vorhaben erkennen, lehnst du ab.",
+        "Eine einzelne fehlende Angabe ist kein Grund abzulehnen – dafür triffst du eine Annahme und nennst sie.",
+        "Abgelehnt wird, wenn die Nachricht kein Vorhaben erkennen lässt.",
+        "Ablehnen ist in diesem Lauf nicht erlaubt",
+        "Fragen sind in diesem Lauf erlaubt",
+        "Fragen sind in diesem Lauf nicht erlaubt",
+    ),
+    "en": (
+        "If nothing reasonable can be built from the message and you may not ask in this run, then you decline – "
+        "you do not invent a topic and you ask no questions. If you may ask, you ask.",
+        "In this run you may ask: if the message shows no recognisable undertaking, you ask.",
+        "In this run you may not ask: if the message shows no recognisable undertaking, you decline.",
+        "A single missing piece of information is no reason to decline – for that you make an assumption and name it.",
+        "You decline when the message shows no recognisable undertaking.",
+        "Declining is not allowed in this run",
+        "Questions are allowed in this run",
+        "Questions are not allowed in this run",
+    ),
+}
+
+
+@pytest.mark.parametrize("sprache", ["de", "en"])
+@pytest.mark.parametrize("fragen", [True, False])
+@pytest.mark.parametrize("ablehnen", [True, False])
+def test_poc_n2_auftrag_verlangt_die_ablehnung(tmp_path, sprache, fragen, ablehnen):
+    if sprache == "en":
+        state.save_state({"ui_sprache": "en"})
+    verlangt, mit_fragen, ohne_fragen, annahme, vorhaben, kein_ablehnen, fragen_ja, fragen_nein = _VERLANGT[sprache]
+    a = agent_forge.ForgeAuftrag(
+        art="nachricht", projekt=tmp_path, nachricht="x", fragen_erlaubt=fragen, ablehnen_erlaubt=ablehnen
+    )
+    text = agent_forge.system_zusatz(a)
+    # Der alte Wortlaut („erlaubt“) kommt in keiner Kombination mehr vor.
+    for alt in ("darfst du statt zu bauen ablehnen", "Ablehnen ist in diesem Lauf erlaubt", "you may decline instead"):
+        assert alt not in text, alt
+    assert (fragen_ja in text) is fragen and (fragen_nein in text) is not fragen
+    assert ("```forge-fragen" in text) is fragen
+    if ablehnen:
+        assert text.count(verlangt) == 1 and annahme in text and vorhaben in text
+        assert (mit_fragen in text) is fragen and (ohne_fragen in text) is not fragen
+        assert '```forge-ablehnung\n{"grund": "…"}\n```' in text and kein_ablehnen not in text
+        assert "300" in text
+    else:  # „Trotzdem bauen“: unverändert - Ablehnen ist nicht erlaubt, der Block wird nicht beschrieben
+        assert kein_ablehnen in text and verlangt not in text and "```forge-ablehnung" not in text
+        assert mit_fragen not in text and ohne_fragen not in text
