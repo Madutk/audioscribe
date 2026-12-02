@@ -1277,7 +1277,7 @@ def test_af_variante_cloud_compliant_sperrt_forge(app, monkeypatch):
     # 11 aus REQ-17, dazu 9 des Forge-Modus (REQ-18): Schalter, „Neu einlesen“, „an Forge“, Build -
     # und 9 aus REQ-21 (Fall al): neues POC, POC-Regeln (lesen, speichern, zurücksetzen),
     # Startbefehl übernehmen, „Trotzdem bauen“ und die drei Knöpfe der Klärung.
-    assert len(routen) == 29 and ("POST", "/api/forge/run") in routen and ("POST", "/api/forge/play") in routen
+    assert len(routen) == 30 and ("POST", "/api/forge/run") in routen and ("POST", "/api/forge/play") in routen
     for neu in (
         ("POST", "/api/forge/poc"),
         ("GET", "/api/forge/poc-regeln"),
@@ -1288,6 +1288,7 @@ def test_af_variante_cloud_compliant_sperrt_forge(app, monkeypatch):
         ("POST", "/api/forge/klaerung/run"),
         ("POST", "/api/forge/klaerung/trotzdem"),
         ("POST", "/api/forge/klaerung/verwerfen"),
+        ("POST", "/api/forge/start"),  # Nachtrag 7, Fall bw: „Starten“ aus der Souffleur-Karte
     ):
         assert neu in routen, neu
     assert ("POST", "/api/forge/modus") in routen and ("POST", "/api/forge/build/run") in routen
@@ -3570,3 +3571,45 @@ def test_poc_bk2_gewoehnliches_anheften_setzt_keine_zeile_ds_store(umg):
     assert _ausschluss(p).count(".forge/") == 1 and ".DS_Store" not in _ausschluss(p)
     (p / ".DS_Store").write_bytes(b"\x00")
     assert git(p, "status", "--porcelain") == "?? .DS_Store"  # im vorhandenen Repo bleibt das Sache des Projekts
+
+
+# --- Nachtrag 7 zu WP-21 (Kriterium 12a): bv - der Agent nennt den Startweg immer ---------------
+
+_STARTWEG = {
+    "de": (
+        "Hinterlässt dieser Lauf etwas Startbares im Projekt, schließt du deine Antwort mit genau einem Block in "
+        "dieser Form - auch wenn der Moderator nichts dazu gesagt hat.",
+        "Hat der Moderator keine Oberfläche verlangt, ist es ein Befehl mit Ausgabe auf der Konsole.",
+        "Verlangt er eine Web-Oberfläche (oder „im Browser“), baust du sie so, dass sie lokal unter "
+        "http://127.0.0.1:<Port> läuft, und nennst diese Adresse im Feld „adresse“",
+        "Braucht das Gebaute ein Paket außerhalb der Standardbibliothek, steht dessen Bereitstellung im Startbefehl "
+        "selbst - du installierst nichts, du hast keine Shell:",
+    ),
+    "en": (
+        "If this run leaves something in the project that can be started, you end your answer with exactly one "
+        "block in this form - even if the moderator said nothing about it.",
+        "If the moderator asked for no interface, it is a command with output on the console.",
+        "If they ask for a web interface (or “in the browser”), you build it so that it runs locally at "
+        "http://127.0.0.1:<Port> and you give this address in the field “adresse”",
+        "If what you built needs a package outside the standard library, providing it is part of the start command "
+        "itself - you install nothing, you have no shell:",
+    ),
+}
+
+
+@pytest.mark.parametrize("sprache", ["de", "en"])
+def test_poc_bv_auftrag_verlangt_den_startweg_immer(tmp_path, sprache):
+    if sprache == "en":
+        state.save_state({"ui_sprache": "en"})
+    a = agent_forge.ForgeAuftrag(art="nachricht", projekt=tmp_path, nachricht="x")
+    text = agent_forge.system_zusatz(a)
+    for satz in _STARTWEG[sprache]:
+        assert text.count(satz) == 1, satz
+    absatz = text[text.index(_STARTWEG[sprache][0]) : text.index("```forge-start")]
+    # kein Werkzeug als Vorgabe - der Agent wählt, was zum Projekt passt
+    for werkzeug in ("uv ", "uvx", "pip", "npx", "npm", "poetry", "conda", "docker"):
+        assert werkzeug not in absatz.lower(), werkzeug
+    assert '```forge-start\n{"befehl": "…", "adresse": "http://127.0.0.1:8000"}\n```' in text
+    assert "Hast du etwas Startbares gebaut" not in text  # der alte, nur bedingte Wortlaut
+    lesen = agent_forge.system_zusatz(agent_forge.ForgeAuftrag(art="einlesen", projekt=tmp_path))
+    assert _STARTWEG[sprache][0] not in lesen and "forge-start" not in lesen  # beim Einlesen nicht

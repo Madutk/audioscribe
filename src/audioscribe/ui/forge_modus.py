@@ -49,6 +49,7 @@ from audioscribe.ui.forge import (
     Forge,
     ForgeFehler,
     PocEinrichten,
+    StartGeaendert,
     ohne_bloecke,
 )
 
@@ -193,6 +194,9 @@ class ForgeModus:
         # hat (oder Forge abgelehnt hat), wird „Verwerfen“ abgelehnt - sonst liefe der Agent, während
         # die Zeile ``bereit`` zeigt.
         self._klaerung_startet = False
+        # Der beendete Startbefehl (sein Startzeitpunkt), den die Zeile nicht mehr zeigt: Sein
+        # Exit-Code und seine Ausgabe stehen nur bis zum nächsten Build dort (REQ-21, Kriterium 12c).
+        self._play_weg: str | None = None
         self._ergebnis: dict | None = None  # Ergebnis des letzten Builds, bis zum nächsten „Build“
         self._meldung: str | None = None  # warum die letzte Analyse scheiterte
         self._gekuerzt = False  # die letzte Analyse nahm nur die jüngsten 60 Minuten
@@ -340,9 +344,13 @@ class ForgeModus:
         Wunsch offen ist, oder wenn der Souffleur gerade nicht auswerten kann. Ist die Strecke
         leer, aber ein Wunsch offen, geht es ohne KI-Aufruf direkt in die Vorschau."""
         self._gleiche_ab()
+        play = self.forge.play_kurz()
         with self._lock:
             if not self._an:
                 raise ForgeFehler(tr("Der Forge-Modus ist nicht eingeschaltet."))
+            if self._zustand == BEREIT and play is not None and not play["laeuft"]:
+                # Mit dem nächsten Build verschwinden Exit-Code und Ausgabe des beendeten Startbefehls.
+                self._play_weg = play["gestartet"]
             if self._zustand != BEREIT:
                 raise ForgeFehler(
                     {
@@ -698,6 +706,21 @@ class ForgeModus:
             self._uebernimm_build(nachricht_id, {"kennungen": kennungen, "wuensche": im_bau, "bilder": bilder})
         return nachricht_id
 
+    # --- Starten aus der Karte (REQ-21, Kriterien 12b und 12c) ----------------------------------
+
+    def starte(self, befehl: str) -> None:
+        """„Starten“: genau die gezeigte Befehlszeile - ein Vorschlag des Agenten wird dabei
+        übernommen, gestartet wird über den Weg von „Play“. Nur in ``bereit``; hat sich der
+        angebotene Befehl geändert, wird abgelehnt und der neue Stand gezeigt (``Veraltet``)."""
+        self._gleiche_ab()
+        with self._lock:
+            if not self._an or self._zustand != BEREIT:
+                raise ForgeFehler(tr("„Starten“ gibt es in der Karte nur, wenn die Zeile bereit ist."))
+        try:
+            self.forge.starte_angebot(befehl)
+        except StartGeaendert as exc:
+            raise Veraltet(str(exc), self.status()) from exc
+
     # --- Klärung (REQ-21) ---------------------------------------------------------------------
 
     def _klaerung_der_art(self, art: str) -> dict:
@@ -861,6 +884,14 @@ class ForgeModus:
             }, None
         return {"art": hinweis, **bericht}, None
 
+    def _play_fuer_die_zeile(self) -> dict | None:
+        play = self.forge.play_kurz()
+        with self._lock:
+            if play is None or (not play["laeuft"] and play["gestartet"] == self._play_weg):
+                return None
+        play.pop("gestartet")
+        return play
+
     def status(self) -> dict | None:
         """Der Block für den Live-Status und das Forge-Fenster. In der Variante cloud-compliant
         gibt es keinen (``None``); ohne Forge-Modus nur ``{"an": False}``."""
@@ -895,6 +926,12 @@ class ForgeModus:
             "gesperrt": self._laeuft(),
             "grund": grund,  # warum der letzte „Run“ abgelehnt wurde - in der Vorschau wie in der Klärung
             "paket": None,
+            # REQ-21, Kriterium 12b: in ``bereit`` der Startbefehl, den „Starten“ startet - der Vorschlag
+            # aus der jüngsten Nachricht, sonst der zuletzt in die Liste gekommene; sonst nichts.
+            "start": self.forge.startangebot() if zustand == BEREIT else None,
+            # Kriterium 12c: der laufende bzw. zuletzt gelaufene Startbefehl mit den letzten fünf Zeilen
+            # seiner Ausgabe. Nur Anzeige - dieser Block geht in keinen Auftrag an einen KI-Dienst.
+            "play": self._play_fuer_die_zeile(),
         }
         if zustand == VORSCHAU:
             paket = self._paket()
@@ -987,6 +1024,14 @@ def haenge_routen_an(app, modus: ForgeModus) -> None:
         if type(fassung) is not int:
             raise HTTPException(422, tr("Feld „{feld}“ fehlt oder ist keine Zahl.", feld="fassung"))
         return _tu(lambda: modus.run(fassung))
+
+    @app.post("/api/forge/start")
+    def api_forge_start(body: dict = Body(...)):  # noqa: B008 - FastAPI liest den Rumpf so
+        """„Starten“ aus der Souffleur-Karte (REQ-21, Kriterium 12b): die gezeigte Befehlszeile."""
+        befehl = body.get("befehl")
+        if not isinstance(befehl, str):
+            raise HTTPException(422, tr("Feld „{feld}“ fehlt oder ist kein Text.", feld="befehl"))
+        return _tu(lambda: modus.starte(befehl))
 
     @app.post("/api/forge/klaerung/run")
     def api_forge_klaerung_run(body: dict = Body(...)):  # noqa: B008 - FastAPI liest den Rumpf so

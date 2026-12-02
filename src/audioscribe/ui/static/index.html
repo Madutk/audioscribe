@@ -633,6 +633,18 @@
         </div>
         <p class="err" id="sfForgeErr"></p>
         <div class="sf-forge-ergebnis" id="sfForgeErgebnis" hidden></div>
+        <!-- Starten aus der Karte (REQ-21, Kriterien 12b und 12c): die Befehlszeile im Wortlaut, „Starten“; laeuft der
+             Befehl: Laufzeit, „Stop“, die letzten fuenf Zeilen der Ausgabe, bei einer Adresse „Im Browser öffnen“ -->
+        <div class="sf-forge-start" id="sfForgeStart" hidden>
+          <code class="sf-forge-befehl" id="sfForgeBefehl" translate="no"></code>
+          <div class="sf-forge-start-knoepfe">
+            <button class="sm" type="button" id="sfForgeStarten" hidden>Starten</button>
+            <span class="sf-forge-laeuft" id="sfForgeLaeuft" hidden></span>
+            <button class="secondary sm" type="button" id="sfForgePlayStop" hidden>Stop</button>
+            <a class="sf-forge-oeffnen" id="sfForgeOeffnen" target="_blank" rel="noopener" hidden>Im Browser öffnen</a>
+          </div>
+          <pre class="sf-forge-ausgabe" id="sfForgeAusgabe" translate="no" aria-label="Letzte Zeilen der Ausgabe des Startbefehls" hidden></pre>
+        </div>
       </div>
 
       <!-- Einzige Scrollflaeche der Karte: Essenz, Leitfaden (Fokus), Hinweis-Strom, offene Punkte -->

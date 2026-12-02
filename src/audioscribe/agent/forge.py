@@ -318,12 +318,18 @@ def _poc_teile(auftrag: ForgeAuftrag) -> list[str]:
                 "verlangt den Bau. Schreibe keinen Block „forge-ablehnung“; baue mit Annahmen und nenne sie."
             )
         )
+    # REQ-21, Kriterium 12a: Der Agent nennt den Startweg immer - auch ungefragt. Kein Werkzeug als
+    # Vorgabe: Er wählt, was zum Projekt passt.
     teile.append(
         tr(
-            "Hast du etwas Startbares gebaut oder den Startweg geändert, schließe deine Antwort mit genau "
-            "einem Block in dieser Form - eine Befehlszeile, wie der Moderator sie im Projektordner startet; "
-            "„adresse“ nur, wenn das Gebaute unter einer lokalen Adresse erreichbar ist, sonst lass sie weg. "
-            "Du startest den Befehl nicht selbst:"
+            "Hinterlässt dieser Lauf etwas Startbares im Projekt, schließt du deine Antwort mit genau einem "
+            "Block in dieser Form - auch wenn der Moderator nichts dazu gesagt hat. „befehl“ ist eine "
+            "Befehlszeile, wie der Moderator sie im Projektordner startet; du startest sie nicht selbst. Hat "
+            "der Moderator keine Oberfläche verlangt, ist es ein Befehl mit Ausgabe auf der Konsole. Verlangt "
+            "er eine Web-Oberfläche (oder „im Browser“), baust du sie so, dass sie lokal unter "
+            "http://127.0.0.1:<Port> läuft, und nennst diese Adresse im Feld „adresse“; sonst lässt du "
+            "„adresse“ weg. Braucht das Gebaute ein Paket außerhalb der Standardbibliothek, steht dessen "
+            "Bereitstellung im Startbefehl selbst - du installierst nichts, du hast keine Shell:"
         )
         + '\n\n```forge-start\n{"befehl": "…", "adresse": "http://127.0.0.1:8000"}\n```'
     )

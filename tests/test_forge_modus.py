@@ -4110,3 +4110,258 @@ def test_poc_p3_leerer_ordner_bekommt_die_zeile_auch_ohne_ds_store(welt):
     (p / ".DS_Store").write_bytes(b"spaeter vom Finder")
     assert git(p, "status", "--porcelain") == ""
     assert sende(welt, "ATTRAPPE AENDERE gruss.py: x")["zustand"] == fg.ERLEDIGT  # „Run“ bleibt frei
+
+
+# =============================================================================================
+# Nachtrag 7 zu WP-21 (REQ-21, Kriterien 12a bis 12d): Starten aus der Souffleur-Karte.
+# Fälle bl bis bu; bv steht in ``test_forge.py``, bw in ``test_af_variante_cloud_compliant_sperrt_forge``.
+# Die „Befehle“ sind harmlose Python-Einzeiler, die Zeilen ausgeben.
+# =============================================================================================
+
+START_KURZ = "python3 -c \"print('Hallo aus dem POC')\""
+START_ACHT = "python3 -c \"import sys;[print('z',i) for i in range(7)];print('x'*300);sys.exit(3)\""
+START_LANG = "python3 -c \"import time;print('an',flush=True);time.sleep(60)\""
+START_GEHEIM = "python3 -c \"[print('z',i) for i in range(5)];print('GEHEIM'+'-AUSGABE')\""
+
+
+def build_mit_start(welt: Welt, befehl: str, adresse: str | None = None) -> tuple[Path, str]:
+    """Neues POC, Forge-Modus an, eine Sitzung, ein Build, dessen Wunsch ``ATTRAPPE START <befehl>`` trägt."""
+    p = lege_poc_an(welt)
+    welt.modus.einschalten(str(p))
+    welt.starte_sitzung()
+    satz = f"Bitte ATTRAPPE START {befehl}" + (f" | {adresse}" if adresse else "")
+    assert len(satz) <= 140  # der Satz eines Wunsches von Hand wird sonst gekürzt
+    welt.segmente[60] = seg(60, satz)
+    assert welt.modus.an_forge(60)["neu"]
+    nid = welt.modus.run(welt.vorschau()["paket"]["fassung"])
+    assert welt.forge.warte() and welt.forge.nachricht(nid)["zustand"] == fg.ERLEDIGT
+    return p, nid
+
+
+def play_beendet(welt: Welt) -> bool:
+    return warte(lambda: (welt.forge.play_kurz() or {}).get("laeuft") is False)
+
+
+def test_poc_bl_karte_bietet_den_vorschlag_im_wortlaut_an(welt):
+    _p, _nid = build_mit_start(welt, START_KURZ)
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT
+    assert s["start"] == {"befehl": START_KURZ, "adresse": "", "in_liste": False}  # im Wortlaut, nicht in der Liste
+    assert s["play"] is None and welt.forge.status()["startbefehle"] == []  # ohne Klick startet nichts
+
+
+def test_poc_bm_bn_starten_uebernimmt_startet_und_zeigt_die_letzten_fuenf_zeilen(welt):
+    p, _nid = build_mit_start(welt, START_ACHT)
+    assert welt.modus.status()["start"]["befehl"] == START_ACHT
+    marke = p / "hier.txt"
+    assert not marke.exists()
+    welt.modus.starte(START_ACHT)
+    s = welt.forge.status()
+    assert s["startbefehle"] == [{"befehl": START_ACHT, "fundstelle": "", "adresse": "", "quelle": "agent"}]
+    assert s["zustand"] == fg.BESTAETIGT and s["play"]["befehl"] == START_ACHT
+    gestartet = welt.modus.status()["play"]
+    assert gestartet is not None and gestartet["befehl"] == START_ACHT and gestartet["seit"]
+    assert gestartet["laeuft"] is True or gestartet["exit_code"] == 3  # der kurze Befehl kann schon fertig sein
+    # bn: nach dem Ende - Exit-Code 3, genau die letzten fünf Zeilen, die lange auf 200 Zeichen gekürzt
+    assert play_beendet(welt)
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT
+    assert s["play"] == {
+        "befehl": START_ACHT,
+        "laeuft": False,
+        "seit": gestartet["seit"],
+        "exit_code": 3,
+        "adresse": "",
+        "zeilen": ["z 3", "z 4", "z 5", "z 6", "x" * 199 + "…"],
+    }
+    assert len(s["play"]["zeilen"][-1]) == 200
+    assert s["start"] == {"befehl": START_ACHT, "adresse": "", "in_liste": True}  # jetzt der letzte der Liste
+    assert not any(
+        "z 3" in d.read_text(encoding="utf-8", errors="replace") for d in welt.config.rglob("*") if d.is_file()
+    )
+    # ... bis zum nächsten Build: Danach zeigt die Zeile Exit-Code und Ausgabe nicht mehr.
+    assert welt.modus.an_forge(4)["neu"]
+    assert welt.vorschau()["play"] is None
+    welt.modus.zurueck()
+    assert welt.modus.status()["play"] is None and welt.modus.status()["start"]["befehl"] == START_ACHT
+
+
+def test_poc_bm_der_befehl_laeuft_im_projektordner(welt):
+    befehl = 'python3 -c "import os;print(os.path.basename(os.getcwd()))"'
+    _p, _nid = build_mit_start(welt, befehl)
+    welt.modus.starte(befehl)
+    assert play_beendet(welt)
+    play = welt.modus.status()["play"]
+    assert play["exit_code"] == 0 and play["zeilen"] == ["demo-1"]
+
+
+def test_poc_bo_andere_zeile_als_die_gezeigte_wird_abgelehnt(welt):
+    _p, _nid = build_mit_start(welt, START_KURZ)
+    with pytest.raises(fm.Veraltet, match="hat sich geändert") as fehler:
+        welt.modus.starte("python3 -c \"print('etwas anderes')\"")
+    assert fehler.value.stand["start"]["befehl"] == START_KURZ  # der Stand mit der gültigen Zeile kommt zurück
+    assert welt.forge.play_kurz() is None and welt.forge.status()["startbefehle"] == []
+    assert welt.modus.status()["start"] == {"befehl": START_KURZ, "adresse": "", "in_liste": False}
+    with pytest.raises(fg.ForgeFehler, match="hat sich geändert"):
+        welt.modus.starte("")
+
+
+def test_poc_bp_bq_bs_laufender_befehl_zweiter_start_bauen_daneben_und_adresse(welt):
+    p, _nid = build_mit_start(welt, START_LANG, "http://127.0.0.1:8123")
+    assert welt.modus.status()["start"] == {"befehl": START_LANG, "adresse": "http://127.0.0.1:8123", "in_liste": False}
+    welt.modus.starte(START_LANG)
+    try:
+        assert warte(lambda: welt.modus.status()["play"]["zeilen"] == ["an"])
+        s = welt.modus.status()
+        # bs: die Adresse, solange der Befehl läuft
+        assert s["play"]["laeuft"] is True and s["play"]["adresse"] == "http://127.0.0.1:8123"
+        assert s["play"]["exit_code"] is None
+        assert welt.forge.status()["startbefehle"][-1]["adresse"] == "http://127.0.0.1:8123"
+        # bp: „Starten“ noch einmal - abgelehnt wie bei „Play“
+        with pytest.raises(fg.ForgeFehler, match="läuft schon ein Startbefehl"):
+            welt.modus.starte(START_LANG)
+        assert len(welt.forge.status()["startbefehle"]) == 1
+        # bq: Build und „Run“ daneben
+        welt.segmente[61] = seg(61, "Bitte ATTRAPPE AENDERE gruss.py: # daneben")
+        assert welt.modus.an_forge(61)["neu"]
+        stand = welt.vorschau()
+        assert stand["play"]["laeuft"] is True  # ein laufender Befehl bleibt auch über den Build sichtbar
+        nid = welt.modus.run(stand["paket"]["fassung"])
+        assert welt.forge.warte() and welt.forge.nachricht(nid)["zustand"] == fg.ERLEDIGT
+        s = welt.modus.status()
+        assert s["zustand"] == fm.BEREIT and s["play"]["laeuft"] is True  # der Startbefehl läuft weiter
+        assert git(p, "status", "--porcelain") == ""
+    finally:
+        welt.forge.play_stop()
+    assert play_beendet(welt)
+    s = welt.modus.status()
+    assert s["play"]["laeuft"] is False and s["play"]["adresse"] == ""  # nach dem Ende keine Adresse mehr
+
+
+def test_poc_br_ausgabe_geht_an_keinen_ki_dienst(welt):
+    auftraege = _auftraege(welt)
+    _p, _nid = build_mit_start(welt, START_GEHEIM)
+    welt.modus.starte(START_GEHEIM)
+    assert play_beendet(welt)
+    play = welt.modus.status()["play"]
+    assert play["zeilen"][-1] == "GEHEIM-AUSGABE" and len(welt.forge.status()["play"]["lines"]) == 6
+    # danach: Fenster des Souffleurs, Analyse („Build“) und „Run“
+    ki = welt.sitzung.ki
+    vorher = len(ki.aufrufe)
+    welt.sitzung.gespraech()
+    stand = welt.vorschau()
+    assert len(ki.aufrufe) > vorher and stand["paket"]["wuensche"]
+    nid = welt.modus.run(stand["paket"]["fassung"])
+    assert welt.forge.warte() and welt.forge.nachricht(nid)["zustand"] == fg.ERLEDIGT
+    an_die_ki = [json.dumps([a.system, a.prompt, a.kontext], ensure_ascii=False, default=str) for a in ki.aufrufe]
+    an_den_agenten = [json.dumps(a, ensure_ascii=False, default=str) for a in auftraege]
+    assert len(an_die_ki) >= 1 and len(an_den_agenten) == 2
+    for text in (*an_die_ki, *an_den_agenten, welt.forge.nachricht(nid)["text"], welt.speicher.bestandsbild()):
+        assert "GEHEIM-AUSGABE" not in text
+    for a in auftraege:  # auch der fertige Auftrag an den Agenten (System-Zusatz und Nachricht)
+        auftrag = agent_forge.ForgeAuftrag.aus_dict(a)
+        assert "GEHEIM-AUSGABE" not in agent_forge.system_zusatz(auftrag) + agent_forge.nachricht_prompt(auftrag)
+    # ... und nichts davon liegt auf der Platte.
+    for d in [*welt.config.rglob("*"), *(_p / ".forge").rglob("*")]:
+        if d.is_file():
+            assert "GEHEIM-AUSGABE" not in d.read_text(encoding="utf-8", errors="replace"), d.name
+
+
+def test_poc_bt_ohne_vorschlag_der_zuletzt_in_die_liste_gekommene(welt):
+    p = welt.projekt()
+    welt.einschalten(p, bestaetigen=False)
+    liste = [
+        {"befehl": "python3 gruss.py Eins", "fundstelle": "", "adresse": ""},
+        {"befehl": "python3 gruss.py Zwei", "fundstelle": "", "adresse": "http://127.0.0.1:9000"},
+    ]
+    welt.forge.aendern(None, liste)
+    assert welt.modus.status()["start"] is None  # unbestätigt: nichts angeboten
+    welt.forge.bestaetigen()
+    s = welt.modus.status()
+    assert s["start"] == {"befehl": "python3 gruss.py Zwei", "adresse": "http://127.0.0.1:9000", "in_liste": True}
+    welt.modus.starte("python3 gruss.py Zwei")
+    assert play_beendet(welt)
+    assert welt.modus.status()["play"]["zeilen"] == ["Hallo, Zwei!"] and welt.forge.status()["startbefehle"] == liste
+    # Ein Projekt ohne Startbefehl und ohne Vorschlag: Die Zeile zeigt nichts davon.
+    welt.forge.aendern(None, [])
+    welt.forge.bestaetigen()
+    assert welt.modus.status()["start"] is None
+    with pytest.raises(fg.ForgeFehler, match="keinen Startbefehl"):
+        welt.modus.starte("python3 gruss.py Zwei")
+
+
+def test_poc_bu_unbestaetigt_wird_mit_dem_grund_von_play_abgelehnt(welt):
+    p = welt.projekt()
+    welt.einschalten(p, bestaetigen=False)
+    befehl = welt.forge.status()["startbefehle"][0]["befehl"]
+    with pytest.raises(fg.ForgeFehler) as karte:
+        welt.modus.starte(befehl)
+    with pytest.raises(fg.ForgeFehler) as play:
+        welt.forge.play(befehl)
+    assert str(karte.value) == str(play.value) and "bestätigt" in str(karte.value)
+    assert welt.forge.play_kurz() is None
+
+
+def test_poc_12b_starten_nur_in_bereit_und_ueber_die_route(srv):
+    ort = srv.tmp / "ort"
+    ort.mkdir()
+    assert srv.post("/api/forge/poc", {"ort": str(ort), "name": "demo-1"}).status_code == 200
+    assert srv.post("/api/forge/modus", {"an": True, "projekt": str(ort / "demo-1")}).status_code == 200
+    assert srv.live()["forge_modus"]["start"] is None and srv.live()["forge_modus"]["play"] is None
+    assert srv.post("/api/forge/start", {"befehl": START_KURZ}).status_code == 409  # nichts anzubieten
+    assert srv.post("/api/forge/start", {}).status_code == 422
+    srv.modus.speicher.von_hand(
+        {"id": 70, "text": f"Bitte ATTRAPPE START {START_KURZ}", "speaker": "Ich", "start": 1.0, "end": 2.0}
+    )
+    stand = srv.post("/api/forge/build/analyse").json()["forge_modus"]
+    assert stand["zustand"] == "vorschau" and stand["start"] is None  # nur in ``bereit`` angeboten
+    assert srv.post("/api/forge/start", {"befehl": START_KURZ}).status_code == 409
+    assert srv.post("/api/forge/build/run", {"fassung": stand["paket"]["fassung"]}).status_code == 200
+    assert srv.forge.warte()
+    block = srv.live()["forge_modus"]
+    assert block["zustand"] == "bereit" and block["start"] == {"befehl": START_KURZ, "adresse": "", "in_liste": False}
+    r = srv.post("/api/forge/start", {"befehl": START_KURZ + " "})
+    assert r.status_code == 409 and r.json()["forge_modus"]["start"]["befehl"] == START_KURZ  # „hat sich geändert“
+    assert srv.client.get("/api/forge/status").json()["startbefehle"] == []
+    r = srv.post("/api/forge/start", {"befehl": START_KURZ})
+    assert r.status_code == 200 and r.json()["forge_modus"]["play"]["befehl"] == START_KURZ
+    assert warte(lambda: srv.live()["forge_modus"]["play"]["laeuft"] is False)
+    block = srv.live()["forge_modus"]
+    assert block["play"]["exit_code"] == 0 and block["play"]["zeilen"] == ["Hallo aus dem POC"]
+    assert block["start"]["in_liste"] is True
+    assert srv.client.get("/api/forge/status").json()["startbefehle"][-1]["quelle"] == "agent"
+    assert srv.post("/api/forge/play/stop").status_code == 409  # es läuft keiner mehr
+
+
+def test_poc_12_karte_hat_den_block_zum_starten():
+    """Kriterien 12b bis 12d: Struktur und Verdrahtung (ohne Browser)."""
+    html, js, css = _text("index.html"), _text("js/forge-modus.js"), _text("style.css")
+    karte = html[html.index('id="souffleurForge"') : html.index('id="souffleurBody"')]
+    assert karte.index('id="sfForgeErgebnis"') < karte.index(
+        'id="sfForgeStart"'
+    )  # ein eigener Block unter dem Ergebnis
+    assert '<div class="sf-forge-start" id="sfForgeStart" hidden>' in karte
+    assert '<code class="sf-forge-befehl" id="sfForgeBefehl" translate="no"></code>' in karte
+    assert '<button class="sm" type="button" id="sfForgeStarten" hidden>Starten</button>' in karte
+    assert 'id="sfForgePlayStop" hidden>Stop</button>' in karte and 'id="sfForgeAusgabe" translate="no"' in karte
+    assert (
+        '<a class="sf-forge-oeffnen" id="sfForgeOeffnen" target="_blank" rel="noopener" hidden>Im Browser öffnen</a>'
+        in karte
+    )
+    # die Zeile bricht um und wird nicht stumm abgeschnitten
+    regel = css[css.index(".sf-forge-befehl {") :]
+    regel = regel[: regel.index("}")]
+    assert "white-space: pre-wrap" in regel and "overflow-wrap: anywhere" in regel and "ellipsis" not in regel
+    # gestartet wird genau die gezeigte Zeile; „Stop“ über die vorhandene Route von „Play“
+    assert "$('sfForgeStarten').onclick = () => tu('/api/forge/start', { befehl: gezeigterBefehl });" in js
+    assert "$('sfForgeBefehl').textContent = gezeigterBefehl;" in js
+    assert "post('/api/forge/play/stop', {})" in js
+    assert "tr('läuft seit {dauer}', { dauer: dauer(p.seit, f.jetzt) })" in js and "tr('Exit-Code {code}'" in js
+    # „Im Browser öffnen“ nur für eine lokale Adresse - dieselbe Prüfung wie im Server
+    assert r"const LOKALE_ADRESSE = /^http:\/\/127\.0\.0\.1:\d{1,5}(\/\S*)?$/;" in js
+    assert "const adresse = laeuft && LOKALE_ADRESSE.test(p.adresse || '') ? p.adresse : '';" in js
+    assert "if (adresse) link.href = adresse; else link.removeAttribute('href');" in js
+    assert fg._ADRESSE_RE.pattern == r"^http://127\.0\.0\.1:\d{1,5}(/\S*)?$"
+    # der bisherige Hinweis entfällt, wo der Block ihn ersetzt
+    assert "const vorschlag = bereit && !!(st.ergebnis && st.ergebnis.startbefehl) && !f.start;" in js
+    assert "window.open(p.adresse" not in js and "setInterval" not in js  # nichts öffnet oder startet von allein

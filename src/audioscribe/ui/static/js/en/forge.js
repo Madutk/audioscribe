@@ -189,5 +189,9 @@ export default {
   "Der Ordner ist kein Git-Repo. Hier ein POC einrichten? {pfad}": "The folder is not a Git repo. Set up a POC here? {pfad}",
   "Mehr als 10.000 Dateien liegen im Ordner.": "There are more than 10,000 files in the folder.",
   "1 Datei liegt im Ordner.": "There is 1 file in the folder.",
-  "{n} Dateien liegen im Ordner.": "There are {n} files in the folder."
+  "{n} Dateien liegen im Ordner.": "There are {n} files in the folder.",
+  "Starten": "Start",
+  "Im Browser öffnen": "Open in browser",
+  "läuft seit {dauer}": "running for {dauer}",
+  "Letzte Zeilen der Ausgabe des Startbefehls": "Last lines of the start command's output"
 };

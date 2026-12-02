@@ -219,7 +219,8 @@ function zeichneZeile() {
       : hinweis === 'einlesen' ? tr('liest Projekt ein … {dauer}', { dauer: dauer(f.hinweis_seit, f.jetzt) }) + ` · ${fortschritt(f.hinweis_schritte, f.hinweis_schritt)}`
         : HINWEIS[hinweis];
   // Derselbe Knopf fuehrt ins Forge-Fenster, wenn der Agent einen Startbefehl vorgeschlagen hat (REQ-21, Kriterium 12).
-  const vorschlag = bereit && !!(st.ergebnis && st.ergebnis.startbefehl);
+  // Bietet die Zeile den Befehl selbst zum Starten an (Kriterium 12b), ersetzt dieser Block den Hinweis.
+  const vorschlag = bereit && !!(st.ergebnis && st.ergebnis.startbefehl) && !f.start;
   if (vorschlag && !hinweis) {
     $('sfForgeHinweis').hidden = false;
     $('sfForgeHinweisText').textContent = tr('Startbefehl vorgeschlagen');
@@ -263,9 +264,46 @@ function zeichneZeile() {
     const dateien = e.dateien === 1 ? tr('1 Datei geändert') : tr('{n} Dateien geändert', { n: e.dateien });
     const antwort = e.antwort || e.grund || '';
     box.innerHTML = `<span class="tag forge" translate="no">Forge</span> <b>${esc(ENDE[e.zustand] || e.zustand || '')}</b> · ${esc(dateien)}`
-      + (e.startbefehl ? ` · <b>${esc(tr('Startbefehl vorgeschlagen'))}</b>` : '')
+      + (e.startbefehl && !f.start ? ` · <b>${esc(tr('Startbefehl vorgeschlagen'))}</b>` : '')
       + (antwort ? ` · <span class="antwort">${esc(antwort)}</span>` : '');
   }
+  zeichneStart(f, bereit);
+}
+
+let gezeigterBefehl = '';   // die Befehlszeile, die im Block steht - nur sie startet „Starten“
+// Dieselbe Pruefung wie im Server (ui/forge.py: _ADRESSE_RE): nur eine lokale Adresse wird zum Link.
+const LOKALE_ADRESSE = /^http:\/\/127\.0\.0\.1:\d{1,5}(\/\S*)?$/;
+
+/** Starten aus der Karte (REQ-21, Kriterien 12b und 12c): die Befehlszeile im Wortlaut und „Starten“; laeuft der
+ *  Befehl: „läuft seit m:ss“, „Stop“, die letzten fuenf Zeilen der Ausgabe und - bei einer Adresse - „Im Browser
+ *  öffnen“. Die Ausgabe sieht nur der Moderator. Nichts startet ohne Klick. */
+function zeichneStart(f, bereit) {
+  const block = $('sfForgeStart');
+  if (!block) return;
+  const p = f.play;
+  const laeuft = !!(p && p.laeuft);
+  const angebot = bereit ? f.start : null;
+  block.hidden = !(laeuft || (bereit && (angebot || p)));
+  if (block.hidden) { gezeigterBefehl = ''; return; }
+  // Laeuft ein Befehl, steht seine Zeile dort; sonst die angebotene (oder die des beendeten Befehls).
+  gezeigterBefehl = laeuft ? p.befehl : angebot ? angebot.befehl : p.befehl;
+  $('sfForgeBefehl').textContent = gezeigterBefehl;
+  $('sfForgeStarten').hidden = laeuft || !angebot;
+  $('sfForgeStarten').disabled = arbeitet;
+  $('sfForgePlayStop').hidden = !laeuft;
+  const stand = $('sfForgeLaeuft');
+  // Nach dem Ende: der Exit-Code - solange die Zeile noch den Befehl zeigt, zu dem er gehoert.
+  const beendet = !laeuft && !!p && p.befehl === gezeigterBefehl;
+  stand.hidden = !(laeuft || beendet);
+  stand.textContent = laeuft ? tr('läuft seit {dauer}', { dauer: dauer(p.seit, f.jetzt) })
+    : beendet ? tr('Exit-Code {code}', { code: p.exit_code }) : '';
+  const link = $('sfForgeOeffnen');
+  const adresse = laeuft && LOKALE_ADRESSE.test(p.adresse || '') ? p.adresse : '';
+  link.hidden = !adresse;
+  if (adresse) link.href = adresse; else link.removeAttribute('href');
+  const zeilen = (laeuft || beendet) ? (p.zeilen || []) : [];
+  $('sfForgeAusgabe').hidden = zeilen.length === 0;
+  $('sfForgeAusgabe').textContent = zeilen.join('\n');
 }
 
 /** Klaerung (REQ-21): Der Agent hat gefragt oder abgelehnt. Das Paket bleibt gehalten; nachgezogen wird nicht.
@@ -374,6 +412,9 @@ if ($('souffleurForge')) {
     try { await post('/api/forge/einlesen', {}); } catch (err) { $('sfForgeErr').textContent = err.message; }
   };
   $('sfForgeZurueck').onclick = () => tu('/api/forge/build/zurueck');
+  // Starten aus der Karte: genau die gezeigte Zeile; „Stop“ nimmt die vorhandene Route von „Play“.
+  $('sfForgeStarten').onclick = () => tu('/api/forge/start', { befehl: gezeigterBefehl });
+  $('sfForgePlayStop').onclick = () => post('/api/forge/play/stop', {}).catch((err) => { $('sfForgeErr').textContent = err.message; });
   // Klaerung (REQ-21): „Run“ mit oder ohne Antwort, „Trotzdem bauen“, „Verwerfen“.
   $('sfForgeKlaerungRun').onclick = () => tu('/api/forge/klaerung/run', { antwort: $('sfForgeAntwort').value });
   $('sfForgeTrotzdem').onclick = () => tu('/api/forge/klaerung/trotzdem');

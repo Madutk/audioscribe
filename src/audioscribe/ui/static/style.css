@@ -720,6 +720,16 @@ body.pip .pip-bar { display: flex; align-items: center; gap: var(--s2); margin: 
 .seg .an-forge:disabled { cursor: default; border-style: dashed; color: var(--fg-faint); }
 body.forge-modus .seg:not(.partial) .an-forge { display: inline-flex; }
 .sf-forge-hinweis button.scharf { outline: 2px solid var(--warn); outline-offset: 2px; }
+/* Starten aus der Karte (REQ-21, Kriterien 12b und 12c): ein abgegrenzter Block unter dem Ergebnis */
+.sf-forge-start { margin-top: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--border); font-size: 12px; }
+.sf-forge-start[hidden], .sf-forge-start [hidden] { display: none; }
+.sf-forge-befehl { display: block; padding: 4px 8px; border-radius: var(--radius-sm); background: var(--code-bg); font: 12px/1.45 var(--mono);
+                   white-space: pre-wrap; overflow-wrap: anywhere; }
+.sf-forge-start-knoepfe { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; margin-top: 6px; }
+.sf-forge-laeuft { color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.sf-forge-oeffnen { color: var(--accent); font-weight: 500; }
+.sf-forge-ausgabe { margin: 6px 0 0; padding: 4px 8px; max-height: 9em; overflow: auto; border-radius: var(--radius-sm); background: var(--code-bg);
+                    font: 11px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Klaerung (REQ-21): Fragen oder Ablehnung des Agenten, Antwortfeld, „Run“ / „Trotzdem bauen“ / „Verwerfen“ */
 .sf-forge-klaerung { margin-top: var(--s2); padding: var(--s2) var(--s3); border-left: 3px solid var(--warn); background: var(--surface);
                      border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font-size: 13px; line-height: 1.4; }

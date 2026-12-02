@@ -124,6 +124,8 @@ GEAENDERT_MAX = 20  # Zeilen „Seit dem Einlesen geändert“ (Kriterium 9)
 GEAENDERT_DATEIEN = 10  # Dateinamen je Zeile; darüber nur die Zahl
 MAX_BILDER = 5  # REQ-17, Kriterium 20
 PLAY_ZEILEN = 2000
+KARTE_ZEILEN = 5  # so viele Ausgabezeilen eines Startbefehls zeigt die Souffleur-Karte (REQ-21, Kriterium 12c)
+KARTE_ZEILE_MAX = 200  # Zeichen je Zeile dort
 _MAX_VERLAUF = 2000  # Zeilen je Lauf im Speicher
 BETREFF_MAX = 60
 
@@ -169,6 +171,11 @@ class PocEinrichten(ForgeFehler):
     def __init__(self, text: str, auskunft: dict) -> None:
         super().__init__(text)
         self.auskunft = auskunft
+
+
+class StartGeaendert(ForgeFehler):
+    """„Starten“ aus der Souffleur-Karte mit einer Befehlszeile, die nicht (mehr) die angebotene
+    ist: Gestartet wird nur, was gezeigt wurde (REQ-21, Kriterium 12b)."""
 
 
 class GitFehler(Exception):  # noqa: N818 - deutsche Benennung: Fehler statt Error
@@ -647,7 +654,7 @@ class Forge:
         self.git_aufrufe: deque[list[str]] = deque(maxlen=1000)  # Mitschnitt für Tests
         # Play
         self._play_proc: subprocess.Popen[str] | None = None
-        self._play: dict = {"befehl": "", "adresse": "", "exit_code": None, "gestartet": None}
+        self._play: dict = {"befehl": "", "adresse": "", "exit_code": None, "gestartet": None, "seit": None}
         self._play_log: deque[str] = deque(maxlen=PLAY_ZEILEN)
         self._play_dropped = 0
         self._laden(starten)
@@ -1786,7 +1793,7 @@ class Forge:
                 self._meldung = self._vergiss()
                 # Auch die gehaltene Ausgabe des letzten Startbefehls gehört zum Anheften.
                 self._play_proc = None
-                self._play = {"befehl": "", "adresse": "", "exit_code": None, "gestartet": None}
+                self._play = {"befehl": "", "adresse": "", "exit_code": None, "gestartet": None, "seit": None}
                 self._play_log.clear()
                 self._play_dropped = 0
         if ordner is not None:
@@ -2308,7 +2315,13 @@ class Forge:
             except OSError as exc:
                 raise ForgeFehler(tr("Prozessstart fehlgeschlagen: {fehler}", fehler=exc)) from exc
             self._play_proc = proc
-            self._play = {"befehl": zeile, "adresse": adresse, "exit_code": None, "gestartet": _jetzt()}
+            self._play = {
+                "befehl": zeile,
+                "adresse": adresse,
+                "exit_code": None,
+                "gestartet": _jetzt(),
+                "seit": time.time(),  # Wanduhr: die Karte bildet daraus „läuft seit m:ss“
+            }
             self._play_log.clear()
             self._play_dropped = 0
         self._starte(self._play_lesen, "audioscribe-forge-play", proc)
@@ -2328,6 +2341,87 @@ class Forge:
         with self._lock:
             if self._play_proc is proc:
                 self._play["exit_code"] = code
+
+    # --- Starten aus der Souffleur-Karte (REQ-21, Kriterien 12b und 12c) ---------------------------
+
+    def _startangebot(self) -> dict | None:
+        """Aufrufer hält den Lock. Der Startbefehl, den die Karte anbietet: der gültige Vorschlag aus
+        der jüngsten Nachricht, sonst der zuletzt in die Liste gekommene Startbefehl - nur bei einem
+        bestätigten Projekt, sonst ``None``."""
+        stand = self._stand
+        if stand is None or stand.zustand != BESTAETIGT:
+            return None
+        if stand.nachrichten:
+            juengste = stand.nachrichten[-1]["id"]
+            vorschlag = (self._info.get(juengste) or {}).get("vorschlag")
+            if vorschlag and not any(b.get("befehl") == vorschlag["befehl"] for b in stand.startbefehle):
+                return {
+                    "befehl": vorschlag["befehl"],
+                    "adresse": vorschlag.get("adresse") or "",
+                    "in_liste": False,
+                    "nachricht": juengste,
+                }
+        if stand.startbefehle:
+            letzter = stand.startbefehle[-1]
+            return {
+                "befehl": str(letzter.get("befehl") or ""),
+                "adresse": str(letzter.get("adresse") or ""),
+                "in_liste": True,
+                "nachricht": None,
+            }
+        return None
+
+    def startangebot(self) -> dict | None:
+        """Was die Karte in ``bereit`` zum Starten anbietet: ``befehl`` im Wortlaut, ``adresse`` und
+        ob er schon in der Liste steht - ``None``, wenn es nichts anzubieten gibt."""
+        with self._lock:
+            angebot = self._startangebot()
+        return {k: angebot[k] for k in ("befehl", "adresse", "in_liste")} if angebot is not None else None
+
+    def starte_angebot(self, befehl: str) -> None:
+        """„Starten“ aus der Karte - ein Klick statt zweier Schritte: Die gezeigte Befehlszeile muss
+        genau der angebotene Befehl sein (sonst ``StartGeaendert``, nichts geschieht). Ein noch
+        nicht übernommener Vorschlag kommt über ``uebernimm_startbefehl`` in die Liste (das Anheften
+        bleibt ``bestaetigt``), gestartet wird über ``play`` - derselbe Weg wie im Forge-Fenster,
+        mit denselben Bedingungen (bestätigt; höchstens ein Startbefehl zur Zeit)."""
+        with self._lock:
+            stand = self._stand
+            if stand is None or stand.zustand != BESTAETIGT:
+                raise ForgeFehler(tr("„Play“ gibt es erst, wenn die Startbefehle bestätigt sind."))
+            angebot = self._startangebot()
+            if angebot is None:
+                raise ForgeFehler(tr("Es gibt keinen Startbefehl zum Starten."))
+            if not isinstance(befehl, str) or befehl != angebot["befehl"]:
+                raise StartGeaendert(tr("Der Startbefehl hat sich geändert – bitte die neue Zeile ansehen."))
+            if self._play_proc is not None and self._play["exit_code"] is None:
+                # Wie bei „Play“ - und bevor ein Vorschlag übernommen wird: Abgelehnt ändert nichts.
+                raise ForgeFehler(tr("Es läuft schon ein Startbefehl – erst stoppen."))
+        if not angebot["in_liste"]:
+            self.uebernimm_startbefehl(angebot["nachricht"])
+        with self._lock:
+            liste = self._stand.startbefehle if self._stand is not None else []
+            index = next((i for i in range(len(liste) - 1, -1, -1) if liste[i].get("befehl") == befehl), None)
+        self.play(befehl, index)
+
+    def play_kurz(self) -> dict | None:
+        """Der laufende bzw. zuletzt gelaufene Startbefehl für die Souffleur-Karte: läuft er, seit
+        wann, Exit-Code, Adresse (solange er läuft) und die letzten fünf Zeilen seiner Ausgabe, jede
+        auf 200 Zeichen gekürzt. ``None``, solange keiner gestartet wurde. **Nur für die Anzeige:**
+        Die Ausgabe geht an keinen KI-Dienst und nicht auf die Platte (REQ-17, Kriterium 23)."""
+        with self._lock:
+            if self._play["gestartet"] is None:
+                return None
+            laeuft = self._play_proc is not None and self._play["exit_code"] is None
+            zeilen = [_gekuerzt(z, KARTE_ZEILE_MAX) for z in list(self._play_log)[-KARTE_ZEILEN:]]
+            return {
+                "befehl": self._play["befehl"],
+                "laeuft": laeuft,
+                "seit": self._play.get("seit"),
+                "gestartet": self._play["gestartet"],
+                "exit_code": self._play["exit_code"],
+                "adresse": self._play["adresse"] if laeuft else "",
+                "zeilen": zeilen,
+            }
 
     def play_stop(self) -> None:
         with self._lock:
@@ -2607,6 +2701,7 @@ __all__ = [
     "Forge",
     "ForgeFehler",
     "PocEinrichten",
+    "StartGeaendert",
     "build_forge_argv",
     "haenge_routen_an",
     "ohne_bloecke",
