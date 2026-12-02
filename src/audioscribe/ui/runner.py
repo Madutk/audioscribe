@@ -625,6 +625,11 @@ class LiveRunner(_ProcessRunner):
         with self._lock:
             return bool(self._info.get("running"))
 
+    def pausiert(self) -> bool:
+        """Steht das Abspielen eines Transkripts gerade? Eine echte Aufnahme pausiert nie."""
+        with self._lock:
+            return bool(self._info.get("running")) and bool(self._info.get("pausiert"))
+
     def start(
         self,
         opts: LiveJobOptions,
