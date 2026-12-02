@@ -286,10 +286,14 @@ def _poc_teile(auftrag: ForgeAuftrag) -> list[str]:
     if auftrag.ablehnen_erlaubt:
         # Kriterium 16 (geändert 02.12.2026): Der Auftrag verlangt die Ablehnung, statt sie nur zu
         # erlauben. Die Abgrenzung zu Stufe 1 (Annahme bei einer einzelnen fehlenden Angabe) steht dabei.
+        # Nachtrag 4: Das Umfeld (AudioScribe, Forge, Meeting) ist kein Thema für das Projekt.
         regel = (
             tr(
                 "In diesem Lauf darfst du fragen: Lässt die Nachricht kein Vorhaben erkennen, fragst du und "
-                "lehnst nicht ab. Eine einzelne fehlende Angabe ist kein Grund abzulehnen – dafür triffst du eine "
+                "lehnst nicht ab. "
+                "AudioScribe, Forge und das Meeting beschreiben nur, woher der Auftrag kommt – sie sind kein Thema "
+                "für das Projekt; leite daraus kein Vorhaben ab. "
+                "Eine einzelne fehlende Angabe ist kein Grund abzulehnen – dafür triffst du eine "
                 "Annahme und nennst sie. Abgelehnt wird erst, wenn die Nachricht kein Vorhaben erkennen lässt und "
                 "du nicht fragen darfst. Lehnst du ab, änderst du keine Datei und schließt deine Antwort mit genau "
                 "einem Block in dieser Form, der Grund in höchstens 300 Zeichen:"
@@ -297,7 +301,10 @@ def _poc_teile(auftrag: ForgeAuftrag) -> list[str]:
             if auftrag.fragen_erlaubt
             else tr(
                 "In diesem Lauf darfst du nicht fragen: Lässt sich aus der Nachricht nichts Vernünftiges bauen, "
-                "dann lehnst du ab – du erfindest kein Thema und stellst keine Fragen. Eine einzelne fehlende "
+                "dann lehnst du ab – du erfindest kein Thema und stellst keine Fragen. "
+                "AudioScribe, Forge und das Meeting beschreiben nur, woher der Auftrag kommt – sie sind kein Thema "
+                "für das Projekt; leite daraus kein Vorhaben ab. "
+                "Eine einzelne fehlende "
                 "Angabe ist kein Grund abzulehnen – dafür triffst du eine Annahme und nennst sie; abgelehnt wird, "
                 "wenn die Nachricht kein Vorhaben erkennen lässt. Lehnst du ab, änderst du keine Datei und "
                 "schließt deine Antwort mit genau einem Block in dieser Form, der Grund in höchstens 300 Zeichen:"

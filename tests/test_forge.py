@@ -3435,3 +3435,39 @@ def test_poc_n2_auftrag_verlangt_die_ablehnung(tmp_path, sprache, fragen, ablehn
         assert text.count(verlangt) == 1 and abgrenzung in text
         assert mit_fragen not in text and erst_wenn not in text
         assert absatz.count("lehnst du ab –") + absatz.count("then you decline –") == 1  # verlangt wird genau einmal
+
+
+# --- Nachtrag 4 zu WP-21: Das Umfeld ist kein Thema für das Projekt -----------------------------
+
+_UMFELD = {
+    "de": (
+        "AudioScribe, Forge und das Meeting beschreiben nur, woher der Auftrag kommt – sie sind kein Thema für "
+        "das Projekt; leite daraus kein Vorhaben ab."
+    ),
+    "en": (
+        "AudioScribe, Forge and the meeting only describe where the request comes from – they are not a topic "
+        "for the project; do not derive an undertaking from them."
+    ),
+}
+
+
+@pytest.mark.parametrize("sprache", ["de", "en"])
+@pytest.mark.parametrize("fragen", [True, False])
+def test_poc_n4_umfeld_ist_kein_thema_fuer_das_projekt(tmp_path, sprache, fragen):
+    if sprache == "en":
+        state.save_state({"ui_sprache": "en"})
+    a = agent_forge.ForgeAuftrag(art="nachricht", projekt=tmp_path, nachricht="x", fragen_erlaubt=fragen)
+    text = agent_forge.system_zusatz(a)
+    satz = _UMFELD[sprache]
+    assert text.count(satz) == 1
+    # Er steht im Absatz zum Ablehnen: hinter „kein Thema erfinden“ bzw. „fragst du und lehnst nicht ab“.
+    davor = {
+        ("de", True): "fragst du und lehnst nicht ab. ",
+        ("de", False): "du erfindest kein Thema und stellst keine Fragen. ",
+        ("en", True): "you ask and do not decline. ",
+        ("en", False): "you do not invent a topic and you ask no questions. ",
+    }[(sprache, fragen)]
+    assert davor + satz in text and text.index(satz) < text.index("```forge-ablehnung")
+    # „Trotzdem bauen“ hat den Absatz nicht - dort ändert sich nichts.
+    trotzdem = agent_forge.ForgeAuftrag(art="nachricht", projekt=tmp_path, nachricht="x", ablehnen_erlaubt=False)
+    assert satz not in agent_forge.system_zusatz(trotzdem)
