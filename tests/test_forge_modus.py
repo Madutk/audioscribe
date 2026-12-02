@@ -5802,3 +5802,49 @@ def test_d29_mikrofonzeile_im_zweiten_diktat_beendet_das_mitschreiben_des_ersten
     d.uhr.t = 40
     d.modus.diktat_ende()
     assert d.bloecke() == [("D1", wm.OFFEN, [3]), ("D2", wm.OFFEN, [5])]  # Zeile 5 gehört zum zweiten Diktat
+
+
+# --- BUG-02 (REQ-21, Kriterien 12f und 12g; WP-F-02) ----------------------------------------------
+
+
+def test_f5_starten_aus_der_karte_bei_belegtem_port(welt):
+    """12f über den Weg der Karte: abgelehnt mit der Meldung, der Vorschlag kommt nicht in die Liste,
+    kein Prozess, keine ``play.json``; die Zeile bleibt ``bereit`` und bietet den Befehl weiter an."""
+    import socket
+
+    with socket.socket() as lauscher:
+        lauscher.bind(("127.0.0.1", 0))
+        lauscher.listen()
+        port = lauscher.getsockname()[1]
+        adresse = f"http://127.0.0.1:{port}"
+        _p, _nid = build_mit_start(welt, START_KURZ, adresse)
+        angebot = {"befehl": START_KURZ, "adresse": adresse, "in_liste": False}
+        assert welt.modus.status()["start"] == angebot
+        with pytest.raises(fg.ForgeFehler) as fehler:
+            welt.modus.starte(START_KURZ)
+        assert str(fehler.value) == f"Port {port} ist belegt – dort läuft schon etwas."
+        assert not isinstance(fehler.value, fm.Veraltet)
+        assert welt.forge.status()["startbefehle"] == [] and welt.forge.play_kurz() is None
+        assert not (welt.config / "forge" / "play.json").exists()
+        s = welt.modus.status()
+        assert s["zustand"] == fm.BEREIT and s["start"] == angebot and s["play"] is None
+    # Der Port ist wieder frei: derselbe Klick startet.
+    welt.modus.starte(START_KURZ)
+    assert play_beendet(welt) and welt.modus.status()["play"]["zeilen"] == ["Hallo aus dem POC"]
+
+
+def test_12g_ausgabe_der_karte_steht_nach_jedem_zeichnen_am_unteren_rand():
+    """12g als Text im Skript (ohne Browser): Nach dem Einblenden und dem Setzen der Zeilen rückt der
+    Ausgabeblock ans Ende - bei jedem Zeichnen, ohne Bedingung."""
+    js, css = _text("js/forge-modus.js"), _text("style.css")
+    funktion = js[js.index("function zeichneStart(f, zeigen) {") :]
+    funktion = funktion[: funktion.index("\n}\n")]
+    einblenden = funktion.index("ausgabe.hidden = zeilen.length === 0;")
+    setzen = funktion.index("ausgabe.textContent = zeilen.join('\\n');")
+    ans_ende = funktion.index("\n  ausgabe.scrollTop = ausgabe.scrollHeight;\n")
+    assert funktion.index("const ausgabe = $('sfForgeAusgabe');") < einblenden < setzen < ans_ende
+    assert funktion.count("scrollTop") == 1 and "scrollTop" not in funktion[:setzen]
+    # der Block bleibt begrenzt und scrollbar - deshalb muss das Skript ihn ans Ende stellen
+    regel = css[css.index(".sf-forge-ausgabe {") :]
+    regel = regel[: regel.index("}")]
+    assert "max-height: 9em" in regel and "overflow: auto" in regel
