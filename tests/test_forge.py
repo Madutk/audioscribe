@@ -1277,7 +1277,7 @@ def test_af_variante_cloud_compliant_sperrt_forge(app, monkeypatch):
     # 11 aus REQ-17, dazu 9 des Forge-Modus (REQ-18): Schalter, „Neu einlesen“, „an Forge“, Build -
     # und 9 aus REQ-21 (Fall al): neues POC, POC-Regeln (lesen, speichern, zurücksetzen),
     # Startbefehl übernehmen, „Trotzdem bauen“ und die drei Knöpfe der Klärung.
-    assert len(routen) == 30 and ("POST", "/api/forge/run") in routen and ("POST", "/api/forge/play") in routen
+    assert len(routen) == 34 and ("POST", "/api/forge/run") in routen and ("POST", "/api/forge/play") in routen
     for neu in (
         ("POST", "/api/forge/poc"),
         ("GET", "/api/forge/poc-regeln"),
@@ -1289,6 +1289,10 @@ def test_af_variante_cloud_compliant_sperrt_forge(app, monkeypatch):
         ("POST", "/api/forge/klaerung/trotzdem"),
         ("POST", "/api/forge/klaerung/verwerfen"),
         ("POST", "/api/forge/start"),  # Nachtrag 7, Fall bw: „Starten“ aus der Souffleur-Karte
+        ("POST", "/api/forge/diktat/start"),  # REQ-22: Diktat und Kreuz am Diktat-Block
+        ("POST", "/api/forge/diktat/ende"),
+        ("POST", "/api/forge/diktat/streichen"),
+        ("POST", "/api/forge/diktat/zeile/streichen"),
     ):
         assert neu in routen, neu
     assert ("POST", "/api/forge/modus") in routen and ("POST", "/api/forge/build/run") in routen

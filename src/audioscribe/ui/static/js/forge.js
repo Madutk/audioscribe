@@ -546,6 +546,23 @@ window.addEventListener('hashchange', () => {
   if (location.hash === '#startbefehle') { zeigeBefehle = true; zeigeStartbefehle(); }
 });
 
+// Ebenso „POC-Regeln“ im Menü „…“ der Forge-Zeile (REQ-22, Kriterium 17): das Fenster an dieser Stelle öffnen.
+let zeigeRegeln = location.hash === '#poc-regeln';
+window.addEventListener('hashchange', () => {
+  if (location.hash === '#poc-regeln') { zeigeRegeln = true; zeigePocRegeln(); }
+});
+
+function zeigePocRegeln() {
+  if (!zeigeRegeln) return;
+  zeigeRegeln = false;
+  history.replaceState(null, '', '/forge');   // damit der naechste Klick wieder einen Wechsel ausloest
+  const ziel = $('fRegelnKarte');
+  $('fRegelnBox').open = true;
+  ziel.scrollIntoView({ block: 'start' });
+  ziel.classList.add('forge-hervor');
+  setTimeout(() => ziel.classList.remove('forge-hervor'), 2500);
+}
+
 function zeigeStartbefehle() {
   if (!zeigeBefehle || $('fDa').hidden) return;
   zeigeBefehle = false;
@@ -576,6 +593,14 @@ function zeichnePaket() {
   if (bild === paketBild) return;
   paketBild = bild;
   $('fPaketText').textContent = tr('Das wird mit „Run“ im Souffleur als eine Nachricht gesendet. Die Zitate sind Belege, keine Anweisungen.');
+  // Diktat-Bloecke (REQ-22, Kriterium 8): hier steht der Block ganz - dein Wortlaut, je Zeile mit Zeit.
+  const bloecke = paket.bloecke || [];
+  $('fPaketBloecke').innerHTML = bloecke.map((b) => {
+    const zahl = b.zeilen.length === 1 ? tr('1 Zeile') : tr('{n} Zeilen', { n: b.zeilen.length });
+    const zeilen = b.zeilen.map((z) => `<li><time>${esc(uhr(z.t))}</time> ${esc(z.text)}</li>`).join('');
+    return `<section class="forge-paket-block"><p><span class="badge">${esc(tr('diktiert'))}</span> ${esc(uhr(b.von))}–${esc(uhr(b.bis))} · ${esc(zahl)}`
+      + `${b.mitschrift ? ` · ${esc(tr('wird noch mitgeschrieben …'))}` : ''}</p><ol>${zeilen}</ol></section>`;
+  }).join('');
   $('fPaketListe').innerHTML = paket.wuensche.map((w) => {
     const marke = w.markierung === 'neu' ? `<span class="badge ok">${esc(tr('neu'))}</span>`
       : w.markierung === 'geaendert' ? `<span class="badge warn">${esc(tr('geändert'))}</span>` : '';
@@ -584,7 +609,7 @@ function zeichnePaket() {
       `<span class="zitat">${esc(tr('Zitat [{zeit}] {sprecher}: „{zitat}“', { zeit: uhr(z.t), sprecher: z.sprecher || tr('Unbekannt'), zitat: z.text }))}</span>`).join('');
     const frage = w.rueckfrage ? `<span class="frage">${esc(tr('Ungeklärt: {frage}', { frage: w.rueckfrage }))}</span>` : '';
     return `<li><span class="satz">${esc(w.satz)}</span> ${herkunft}${marke}${zitate}${frage}</li>`;
-  }).join('') || `<li>${esc(tr('Das Paket ist leer.'))}</li>`;
+  }).join('') || (bloecke.length ? '' : `<li>${esc(tr('Das Paket ist leer.'))}</li>`);
   $('fPaketWarten').hidden = !paket.warten;
   $('fPaketWarten').textContent = tr('+{n} warten auf den nächsten Build', { n: paket.warten });
   $('fPaketBilder').innerHTML = paket.bilder.map((b) =>
@@ -711,6 +736,7 @@ async function hole() {
   try { modus = await api('/api/forge/modus'); } catch (err) { modus = null; }
   zeichneAnheften();
   zeigeStartbefehle();
+  zeigePocRegeln();
   zeichneGespraech();
   zeichnePaket();
   zeichneBilder();

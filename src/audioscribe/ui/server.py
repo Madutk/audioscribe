@@ -259,7 +259,12 @@ def create_app():
     )
     app.state.forge = forge
     modus = forge_modus_modul.ForgeModus(
-        forge, wunsch_speicher, laeuft=live.laeuft, souffleur=live.souffleur, segment=live.segment
+        forge,
+        wunsch_speicher,
+        laeuft=live.laeuft,
+        souffleur=live.souffleur,
+        segment=live.segment,
+        pausiert=live.pausiert,
     )
     app.state.forge_modus = modus
     haenge_routen_an(app, forge, modus)
