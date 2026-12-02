@@ -709,7 +709,7 @@ class Forge:
             daten = json.loads(pfad.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return
-        except (OSError, ValueError):
+        except Exception:  # noqa: BLE001 - jeder Fehler beim Lesen (auch RecursionError bei tief verschachteltem Inhalt): nur löschen, der Serverstart bricht nie ab
             daten = None
         if isinstance(daten, dict):
             pid, startzeit = daten.get("pid"), daten.get("startzeit")

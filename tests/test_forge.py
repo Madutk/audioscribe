@@ -3954,21 +3954,45 @@ def test_f3_gegenprobe_dieselbe_startzeit_beendet_den_prozess(umg, fremder_proze
     assert fremder_prozess.poll() == -signal.SIGTERM and not datei.exists()
 
 
-def test_f3_prozess_der_seine_gruppe_nicht_anfuehrt_bleibt(umg):
+def test_f3_prozess_der_seine_gruppe_nicht_anfuehrt_bleibt(umg, monkeypatch):
     """Ein Startbefehl führt immer seine eigene Prozessgruppe an. Ein Prozess in der Gruppe des Tests
-    kann keiner sein - auch mit passender Startzeit wird nichts beendet (sonst träfe es die Gruppe des Servers)."""
+    kann keiner sein - auch mit passender Startzeit wird nichts beendet (sonst träfe es die Gruppe des Servers).
+    ``os.killpg`` und ``os.kill`` sind dabei Attrappen, die nur vermerken: Auch eine künftige Regression
+    trifft so nie die Prozessgruppe des Testlaufs."""
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
         datei = _play_datei(umg)
         datei.parent.mkdir()
         vermerk = {"pid": proc.pid, "startzeit": fg._prozess_startzeit(proc.pid), "befehl": "x"}
         datei.write_text(json.dumps(vermerk), encoding="utf-8")
-        umg.forge()
-        time.sleep(0.3)
+        signale: list[tuple] = []
+        with monkeypatch.context() as attrappen:
+            attrappen.setattr(fg.os, "killpg", lambda *a: signale.append(("killpg", *a)))
+            attrappen.setattr(fg.os, "kill", lambda *a: signale.append(("kill", *a)))
+            umg.forge()
+        assert [s for s in signale if s[2] != 0] == []  # kein Aufruf mit einem Signal, das beendet
         assert proc.poll() is None and not datei.exists()
     finally:
-        proc.kill()
+        proc.kill()  # die Attrappen sind hier schon wieder weg
         proc.wait(timeout=10)
+
+
+def test_f9_tief_verschachtelte_play_json_bricht_den_start_nicht_ab(umg, monkeypatch):
+    """Nachtrag 1: Jeder Fehler beim Lesen der Datei - hier ein ``RecursionError`` - heißt „Datei
+    löschen, nichts beenden“; der Start läuft durch."""
+    inhalt = "[" * 100_000
+    with pytest.raises(RecursionError):
+        json.loads(inhalt)  # der Fall ist scharf: kein ``ValueError``
+    signale: list[tuple] = []
+    monkeypatch.setattr(fg.os, "killpg", lambda *a: signale.append(a))
+    monkeypatch.setattr(fg.os, "kill", lambda *a: signale.append(a))
+    datei = _play_datei(umg)
+    datei.parent.mkdir()
+    datei.write_text(inhalt, encoding="utf-8")
+    forge = umg.forge()  # kein Fehler beim Start
+    assert signale == []
+    assert not datei.exists() and not datei.parent.exists()
+    assert forge.status()["angeheftet"] is False and forge.status()["play"]["laeuft"] is False
 
 
 @pytest.mark.parametrize(
