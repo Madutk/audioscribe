@@ -288,23 +288,19 @@ def _poc_teile(auftrag: ForgeAuftrag) -> list[str]:
         # erlauben. Die Abgrenzung zu Stufe 1 (Annahme bei einer einzelnen fehlenden Angabe) steht dabei.
         regel = (
             tr(
-                "Lässt sich aus der Nachricht nichts Vernünftiges bauen und darfst du in diesem Lauf nicht "
-                "fragen, dann lehnst du ab – du erfindest kein Thema und stellst keine Fragen. Darfst du fragen, "
-                "fragst du. In diesem Lauf darfst du fragen: Lässt die Nachricht kein Vorhaben erkennen, fragst "
-                "du. Eine einzelne fehlende Angabe ist kein Grund abzulehnen – dafür triffst du eine Annahme und "
-                "nennst sie. Abgelehnt wird, wenn die Nachricht kein Vorhaben erkennen lässt. Wenn du ablehnst, "
-                "änderst du keine Datei und schließt deine Antwort mit genau einem Block in dieser Form, der Grund "
-                "in höchstens 300 Zeichen:"
+                "In diesem Lauf darfst du fragen: Lässt die Nachricht kein Vorhaben erkennen, fragst du und "
+                "lehnst nicht ab. Eine einzelne fehlende Angabe ist kein Grund abzulehnen – dafür triffst du eine "
+                "Annahme und nennst sie. Abgelehnt wird erst, wenn die Nachricht kein Vorhaben erkennen lässt und "
+                "du nicht fragen darfst. Lehnst du ab, änderst du keine Datei und schließt deine Antwort mit genau "
+                "einem Block in dieser Form, der Grund in höchstens 300 Zeichen:"
             )
             if auftrag.fragen_erlaubt
             else tr(
-                "Lässt sich aus der Nachricht nichts Vernünftiges bauen und darfst du in diesem Lauf nicht "
-                "fragen, dann lehnst du ab – du erfindest kein Thema und stellst keine Fragen. Darfst du fragen, "
-                "fragst du. In diesem Lauf darfst du nicht fragen: Lässt die Nachricht kein Vorhaben erkennen, "
-                "lehnst du ab. Eine einzelne fehlende Angabe ist kein Grund abzulehnen – dafür triffst du eine "
-                "Annahme und nennst sie. Abgelehnt wird, wenn die Nachricht kein Vorhaben erkennen lässt. Wenn du "
-                "ablehnst, änderst du keine Datei und schließt deine Antwort mit genau einem Block in dieser Form, "
-                "der Grund in höchstens 300 Zeichen:"
+                "In diesem Lauf darfst du nicht fragen: Lässt sich aus der Nachricht nichts Vernünftiges bauen, "
+                "dann lehnst du ab – du erfindest kein Thema und stellst keine Fragen. Eine einzelne fehlende "
+                "Angabe ist kein Grund abzulehnen – dafür triffst du eine Annahme und nennst sie; abgelehnt wird, "
+                "wenn die Nachricht kein Vorhaben erkennen lässt. Lehnst du ab, änderst du keine Datei und "
+                "schließt deine Antwort mit genau einem Block in dieser Form, der Grund in höchstens 300 Zeichen:"
             )
         )
         teile.append(regel + '\n\n```forge-ablehnung\n{"grund": "…"}\n```')

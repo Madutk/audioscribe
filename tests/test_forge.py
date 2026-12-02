@@ -2990,7 +2990,8 @@ def test_poc_ab_ac_ablehnen_und_trotzdem_bauen(umg):
     )
     assert "```forge-ablehnung" not in zusatz
     erster = agent_forge.ForgeAuftrag.aus_dict(auftraege[-2])
-    assert "dann lehnst du ab" in agent_forge.system_zusatz(erster)  # verlangt, nicht nur erlaubt (Nachtrag 2)
+    # Erster Lauf (Fragen erlaubt): abgelehnt wird erst, wenn auch nicht gefragt werden darf (Nachtrag 3, M2).
+    assert "Abgelehnt wird erst, wenn" in agent_forge.system_zusatz(erster)
     assert "höchstens 300 Zeichen" in agent_forge.system_zusatz(erster)
     assert agent_forge.nachricht_prompt(erster) == "ATTRAPPE ABLEHNEN"
     assert nachricht(forge, n["id"])["trotzdem"] == nid
@@ -3373,24 +3374,26 @@ def test_poc_n4_schritte_zaehlen_ueber_die_obergrenze_des_verlaufs(umg):
 # --- Nachtrag 2 zu WP-21: Der Auftrag verlangt die Ablehnung (Kriterium 16, geändert) -----------
 
 _VERLANGT = {
+    # (verlangt ohne Bedingung - nur „Fragen nicht erlaubt“; Satz „Fragen erlaubt“; Schluss „Fragen erlaubt“;
+    #  Satz zur einzelnen Angabe; Abgrenzung „Fragen nicht erlaubt“; Trotzdem bauen; Fragen ja; Fragen nein)
     "de": (
-        "Lässt sich aus der Nachricht nichts Vernünftiges bauen und darfst du in diesem Lauf nicht fragen, dann "
-        "lehnst du ab – du erfindest kein Thema und stellst keine Fragen. Darfst du fragen, fragst du.",
-        "In diesem Lauf darfst du fragen: Lässt die Nachricht kein Vorhaben erkennen, fragst du.",
-        "In diesem Lauf darfst du nicht fragen: Lässt die Nachricht kein Vorhaben erkennen, lehnst du ab.",
-        "Eine einzelne fehlende Angabe ist kein Grund abzulehnen – dafür triffst du eine Annahme und nennst sie.",
-        "Abgelehnt wird, wenn die Nachricht kein Vorhaben erkennen lässt.",
+        "In diesem Lauf darfst du nicht fragen: Lässt sich aus der Nachricht nichts Vernünftiges bauen, dann "
+        "lehnst du ab – du erfindest kein Thema und stellst keine Fragen.",
+        "In diesem Lauf darfst du fragen: Lässt die Nachricht kein Vorhaben erkennen, fragst du und lehnst nicht ab.",
+        "Abgelehnt wird erst, wenn die Nachricht kein Vorhaben erkennen lässt und du nicht fragen darfst.",
+        "Eine einzelne fehlende Angabe ist kein Grund abzulehnen – dafür triffst du eine Annahme und nennst sie",
+        "abgelehnt wird, wenn die Nachricht kein Vorhaben erkennen lässt.",
         "Ablehnen ist in diesem Lauf nicht erlaubt",
         "Fragen sind in diesem Lauf erlaubt",
         "Fragen sind in diesem Lauf nicht erlaubt",
     ),
     "en": (
-        "If nothing reasonable can be built from the message and you may not ask in this run, then you decline – "
-        "you do not invent a topic and you ask no questions. If you may ask, you ask.",
-        "In this run you may ask: if the message shows no recognisable undertaking, you ask.",
-        "In this run you may not ask: if the message shows no recognisable undertaking, you decline.",
-        "A single missing piece of information is no reason to decline – for that you make an assumption and name it.",
-        "You decline when the message shows no recognisable undertaking.",
+        "In this run you may not ask: if nothing reasonable can be built from the message, then you decline – "
+        "you do not invent a topic and you ask no questions.",
+        "In this run you may ask: if the message shows no recognisable undertaking, you ask and do not decline.",
+        "You decline only if the message shows no recognisable undertaking and you may not ask.",
+        "A single missing piece of information is no reason to decline – for that you make an assumption and name it",
+        "you decline when the message shows no recognisable undertaking.",
         "Declining is not allowed in this run",
         "Questions are allowed in this run",
         "Questions are not allowed in this run",
@@ -3404,7 +3407,7 @@ _VERLANGT = {
 def test_poc_n2_auftrag_verlangt_die_ablehnung(tmp_path, sprache, fragen, ablehnen):
     if sprache == "en":
         state.save_state({"ui_sprache": "en"})
-    verlangt, mit_fragen, ohne_fragen, annahme, vorhaben, kein_ablehnen, fragen_ja, fragen_nein = _VERLANGT[sprache]
+    verlangt, mit_fragen, erst_wenn, annahme, abgrenzung, kein_ablehnen, fragen_ja, fragen_nein = _VERLANGT[sprache]
     a = agent_forge.ForgeAuftrag(
         art="nachricht", projekt=tmp_path, nachricht="x", fragen_erlaubt=fragen, ablehnen_erlaubt=ablehnen
     )
@@ -3414,11 +3417,21 @@ def test_poc_n2_auftrag_verlangt_die_ablehnung(tmp_path, sprache, fragen, ablehn
         assert alt not in text, alt
     assert (fragen_ja in text) is fragen and (fragen_nein in text) is not fragen
     assert ("```forge-fragen" in text) is fragen
-    if ablehnen:
-        assert text.count(verlangt) == 1 and annahme in text and vorhaben in text
-        assert (mit_fragen in text) is fragen and (ohne_fragen in text) is not fragen
-        assert '```forge-ablehnung\n{"grund": "…"}\n```' in text and kein_ablehnen not in text
-        assert "300" in text
-    else:  # „Trotzdem bauen“: unverändert - Ablehnen ist nicht erlaubt, der Block wird nicht beschrieben
-        assert kein_ablehnen in text and verlangt not in text and "```forge-ablehnung" not in text
-        assert mit_fragen not in text and ohne_fragen not in text
+    if not ablehnen:  # „Trotzdem bauen“: unverändert - Ablehnen ist nicht erlaubt, der Block wird nicht beschrieben
+        assert kein_ablehnen in text and "```forge-ablehnung" not in text
+        for satz in (verlangt, mit_fragen, erst_wenn, abgrenzung):
+            assert satz not in text, satz
+        return
+    assert annahme in text and kein_ablehnen not in text and "300" in text
+    assert '```forge-ablehnung\n{"grund": "…"}\n```' in text  # der Block wird in beiden Fassungen beschrieben
+    absatz = text[text.index(mit_fragen if fragen else verlangt) : text.index("```forge-ablehnung")]
+    if fragen:
+        # Nachtrag 3, M2: kein Satz verlangt die Ablehnung ohne die Bedingung „nicht fragen darfst“.
+        assert text.count(mit_fragen) == 1 and text.count(erst_wenn) == 1
+        assert verlangt not in text and abgrenzung not in text
+        for ohne_bedingung in ("dann lehnst du ab", "lehnst du ab –", "then you decline", "Abgelehnt wird, wenn"):
+            assert ohne_bedingung not in absatz, ohne_bedingung
+    else:
+        assert text.count(verlangt) == 1 and abgrenzung in text
+        assert mit_fragen not in text and erst_wenn not in text
+        assert absatz.count("lehnst du ab –") + absatz.count("then you decline –") == 1  # verlangt wird genau einmal
