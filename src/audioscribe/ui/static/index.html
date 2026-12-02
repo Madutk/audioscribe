@@ -616,6 +616,18 @@
           <button class="ghost sm" type="button" id="sfForgeEinlesen" hidden>Neu einlesen</button></p>
         <ol class="sf-forge-liste" id="sfForgeListe" aria-label="Paket für den Build" hidden></ol>
         <p class="hint sf-forge-warten" id="sfForgeWarten" hidden></p>
+        <!-- Klaerung (REQ-21): Der Agent hat gefragt oder abgelehnt, statt zu bauen - das Paket bleibt gehalten -->
+        <div class="sf-forge-klaerung" id="sfForgeKlaerung" hidden>
+          <p class="sf-forge-klaerung-titel" id="sfForgeKlaerungTitel"></p>
+          <ol class="sf-forge-fragen" id="sfForgeFragen" translate="no" hidden></ol>
+          <p class="sf-forge-grund" id="sfForgeGrund" translate="no" hidden></p>
+          <textarea id="sfForgeAntwort" rows="2" aria-label="Antwort auf die Fragen des Agenten" placeholder="Antwort – ohne Antwort baut der Agent mit Annahmen" hidden></textarea>
+          <div class="sf-forge-klaerung-knoepfe">
+            <button class="sm" type="button" id="sfForgeKlaerungRun" title="Dasselbe Paket noch einmal senden – mit den Fragen und deiner Antwort" hidden>Run</button>
+            <button class="sm" type="button" id="sfForgeTrotzdem" title="Denselben Auftrag noch einmal senden – der Agent darf dann weder fragen noch ablehnen" hidden>Trotzdem bauen</button>
+            <button class="ghost sm" type="button" id="sfForgeVerwerfen" title="Die Wünsche des Pakets sind wieder offen">Verwerfen</button>
+          </div>
+        </div>
         <p class="err" id="sfForgeErr"></p>
         <div class="sf-forge-ergebnis" id="sfForgeErgebnis" hidden></div>
       </div>

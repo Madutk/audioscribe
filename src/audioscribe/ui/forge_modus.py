@@ -17,6 +17,11 @@ Souffleur und „Build“.
 * Das Ende einer Build-Nachricht stellt der Modus fest, sobald er das nächste Mal gefragt wird
   (Status, Build, Run). Sperren: erst die eigene, dann die von Forge, des Souffleurs bzw. des
   Speichers - nie umgekehrt.
+* **Klärung** (REQ-21, Zustand ``klaerung``): Endet die Build-Nachricht ``rueckfrage`` oder
+  ``abgelehnt``, bleibt das Paket gehalten (die Wünsche bleiben ``im_bau``). „Run“ sendet dasselbe
+  Paket noch einmal, ergänzt um die Fragen und die Antwort des Moderators; „Trotzdem bauen“
+  sendet denselben Auftrag noch einmal mit dem Zusatz von Forge; „Verwerfen“ macht die Wünsche
+  wieder offen. Nachgezogen wird in ``klaerung`` nicht; nichts davon liegt auf der Platte.
 """
 
 from __future__ import annotations
@@ -35,13 +40,14 @@ from audioscribe.models import format_timecode
 from audioscribe.souffleur import forge_analyse as analyse_modul
 from audioscribe.souffleur import wuensche as wm
 from audioscribe.souffleur.ki import KiFehler
-from audioscribe.ui.forge import ERLEDIGT, LAEUFT, MAX_BILDER, Forge, ForgeFehler
+from audioscribe.ui.forge import ABGELEHNT, ERLEDIGT, LAEUFT, MAX_BILDER, RUECKFRAGE, Forge, ForgeFehler
 
 BEREIT = "bereit"
 ANALYSIERT = "analysiert"
 VORSCHAU = "vorschau"
 BAUT = "baut"
-ZUSTAENDE: tuple[str, ...] = (BEREIT, ANALYSIERT, VORSCHAU, BAUT)
+KLAERUNG = "klaerung"  # REQ-21: die Build-Nachricht endete ``rueckfrage`` oder ``abgelehnt``
+ZUSTAENDE: tuple[str, ...] = (BEREIT, ANALYSIERT, VORSCHAU, BAUT, KLAERUNG)
 
 # Arten des Statustexts der Zeile (Kriterium 34) - genau eine zur Zeit.
 ART_EINLESEN = "einlesen"
@@ -52,6 +58,7 @@ ART_WERTET_AUS = "wertet_aus"
 ART_HOERT_ZU = "hoert_zu"
 ART_ZIEHT_NICHT_NACH = "zieht_nicht_nach"
 ART_BAUT = "baut"
+ART_KLAERUNG = "klaerung"
 ART_BEREIT = "bereit"
 
 PAKET_MAX = 5  # Stichpunkte je Paket (Kriterium 20)
@@ -110,6 +117,19 @@ def build_nachricht(wuensche: list[wm.Wunsch]) -> str:
     return "\n".join(zeilen)
 
 
+def klaerung_nachricht(wuensche: list[wm.Wunsch], fragen: list[str], antwort: str) -> str:
+    """Die zweite Nachricht einer Klärung (REQ-21, Kriterium 15): dasselbe Paket, ergänzt um die
+    Fragen des Agenten, die Antwort des Moderators (leer: „keine Antwort“) und die Anweisung, jetzt
+    zu bauen. Jedes eingesetzte Stück ist einzeilig. Die Antwort tippt der Moderator in der
+    Souffleur-Karte - sie ist seine Anweisung; nichts aus dem Transkript gelangt in dieses Feld."""
+    ein = wm.einzeilig
+    zeilen = [build_nachricht(wuensche), "", tr("Rückfragen des Agenten zu diesem Build:")]
+    zeilen.extend(f"- {ein(f)}" for f in fragen)
+    zeilen.append(tr("Antwort des Moderators: {antwort}", antwort=ein(antwort) or tr("keine Antwort")))
+    zeilen.append(tr("Baue jetzt. Für alles, was damit nicht beantwortet ist, triffst du Annahmen und nennst sie."))
+    return "\n".join(zeilen)
+
+
 def waehle_standbilder(wuensche: list[wm.Wunsch], marken: list[dict]) -> list[dict]:
     """Standbilder eines Pakets (Kriterium 26): je Wunsch das Bild mit der größten Zeit, die nicht
     nach dem Ende des Segments seines jüngsten Zitats liegt; ohne Doppelte; höchstens fünf, bei mehr
@@ -155,7 +175,10 @@ class ForgeModus:
         self._abgewaehlt: set[str] = set()  # in der Vorschau abgewählte Standbilder
         self._fassung = 0
         self._fassung_inhalt = ""
-        self._build: dict | None = None  # laufender Build: Nachricht und Kennungen der Wünsche
+        self._build: dict | None = None  # laufender Build: Nachricht, Wünsche (``im_bau``) und Standbilder
+        # REQ-21: Die Build-Nachricht endete ``rueckfrage`` oder ``abgelehnt`` - das Paket bleibt
+        # gehalten: wie ``_build``, dazu ``art``, ``fragen`` und ``grund``. Nur im Speicher.
+        self._klaerung: dict | None = None
         self._ergebnis: dict | None = None  # Ergebnis des letzten Builds, bis zum nächsten „Build“
         self._meldung: str | None = None  # warum die letzte Analyse scheiterte
         self._gekuerzt = False  # die letzte Analyse nahm nur die jüngsten 60 Minuten
@@ -182,6 +205,11 @@ class ForgeModus:
         self._meldung = None
         self._gekuerzt = False
         self._grund = None
+        if self._klaerung is not None:
+            # Die Klärung endet (nächste Sitzung, Lösen, Schalter aus): Was noch gehalten ist, wird
+            # wieder offen - ein geleerter Speicher kennt die Wünsche ohnehin nicht mehr.
+            self.speicher.setze_zustand(self._klaerung["kennungen"], wm.IM_BAU, wm.OFFEN)
+            self._klaerung = None
         if self._build is None:
             self._zustand = BEREIT
             self._seit = None
@@ -298,6 +326,7 @@ class ForgeModus:
                         ANALYSIERT: tr("Die Analyse läuft schon."),
                         VORSCHAU: tr("Die Vorschau ist schon offen."),
                         BAUT: tr("Forge baut gerade – „Build“ gibt es danach wieder."),
+                        KLAERUNG: tr("Erst die Klärung abschließen: antworten, trotzdem bauen oder verwerfen."),
                     }[self._zustand]
                 )
         stand = self._stand_des_souffleurs()
@@ -455,8 +484,16 @@ class ForgeModus:
         wieder ``offen``, und die Zeile zeigt das Ergebnis. Hält die eigene Sperre nicht, während
         Forge gefragt wird."""
         with self._lock:
-            build = self._build
+            build, klaerung = self._build, self._klaerung
         if build is None:
+            if klaerung is not None and klaerung["art"] == ABGELEHNT:
+                # „Trotzdem bauen“ wurde im Forge-Fenster gedrückt: Die Zeile folgt dem neuen Lauf.
+                n = self.forge.nachricht(klaerung["nachricht"])
+                folge = n.get("trotzdem") if n is not None else None
+                if folge:
+                    with self._lock:
+                        if self._klaerung is klaerung:
+                            self._uebernimm_build(folge, klaerung)
             return
         n = self.forge.nachricht(build["nachricht"])
         if n is not None and n["zustand"] == LAEUFT:
@@ -465,17 +502,45 @@ class ForgeModus:
             if self._build is not build:
                 return
             self._build = None
-            self._zustand = BEREIT
             self._seit = None
+            if n is not None and n["zustand"] in (RUECKFRAGE, ABGELEHNT):
+                # REQ-21, Kriterien 15 und 16: Das Paket bleibt gehalten, die Wünsche bleiben ``im_bau``.
+                self._zustand = KLAERUNG
+                self._klaerung = {
+                    **build,
+                    "art": n["zustand"],
+                    "fragen": list(n.get("fragen") or []),
+                    "grund": n.get("ablehnung") or "",
+                }
+                return
+            self._zustand = BEREIT
             erledigt = n is not None and n["zustand"] == ERLEDIGT
             antwort = "\n".join(z["text"] for z in n["zeilen"] if z["art"] == "agent") if n is not None else ""
             self._ergebnis = {
+                "nachricht": build["nachricht"],
                 "zustand": n["zustand"] if n is not None else None,
                 "dateien": len(n["dateien"]) if n is not None else 0,
                 "antwort": antwort[:ANTWORT_MAX],
                 "grund": n["grund"] if n is not None else None,
             }
         self.speicher.setze_zustand(build["kennungen"], wm.IM_BAU, wm.UEBERGEBEN if erledigt else wm.OFFEN)
+
+    def _uebernimm_build(self, nachricht_id: str, paket: dict) -> None:
+        """Aufrufer hält die Sperre: Die Zeile baut - mit diesem Paket (Wünsche ``im_bau``, Standbilder)."""
+        self._build = {
+            "nachricht": nachricht_id,
+            "kennungen": list(paket["kennungen"]),
+            "wuensche": list(paket["wuensche"]),
+            "bilder": list(paket["bilder"]),
+        }
+        self._klaerung = None
+        self._zustand = BAUT
+        self._seit = time.time()
+        self._basis = None
+        self._abgewaehlt.clear()
+        self._grund = None
+        self._ergebnis = None
+        self._gekuerzt = False
 
     def _paket(self) -> dict:
         """Das Paket der Vorschau: die höchstens fünf ältesten offenen Wünsche, die Zahl der
@@ -563,10 +628,9 @@ class ForgeModus:
         if im_bau is None:
             raise Veraltet(tr("Das Paket hat sich geändert – bitte die neue Fassung ansehen."), self.status())
         kennungen = [w.kennung for w in im_bau]
+        bilder = [b["name"] for b in paket["bilder"] if b["mit"]]
         try:
-            nachricht_id = self.forge.run(
-                build_nachricht(im_bau), build_bilder=[b["name"] for b in paket["bilder"] if b["mit"]]
-            )
+            nachricht_id = self.forge.run(build_nachricht(im_bau), build_bilder=bilder)
         except BaseException as exc:
             # Abgelehnt: wieder offen, in alter Reihenfolge; die Vorschau bleibt.
             self.speicher.setze_zustand(kennungen, wm.IM_BAU, wm.OFFEN)
@@ -577,15 +641,65 @@ class ForgeModus:
         # Während des Baus wird nichts nachgezogen: Was jetzt gesagt wird, ist die nächste Strecke.
         self.speicher.setze_nachziehen(False)
         with self._lock:
-            self._build = {"nachricht": nachricht_id, "kennungen": kennungen}
-            self._zustand = BAUT
-            self._seit = time.time()
-            self._basis = None
-            self._abgewaehlt.clear()
+            self._uebernimm_build(nachricht_id, {"kennungen": kennungen, "wuensche": im_bau, "bilder": bilder})
+        return nachricht_id
+
+    # --- Klärung (REQ-21) ---------------------------------------------------------------------
+
+    def _klaerung_der_art(self, art: str) -> dict:
+        self._gleiche_ab()
+        with self._lock:
+            klaerung = self._klaerung
+            if not self._an or self._zustand != KLAERUNG or klaerung is None:
+                raise ForgeFehler(tr("Es steht keine Klärung an."))
+            if klaerung["art"] != art:
+                raise ForgeFehler(
+                    tr("Der Agent hat abgelehnt – „Trotzdem bauen“ oder „Verwerfen“.")
+                    if klaerung["art"] == ABGELEHNT
+                    else tr("Der Agent hat Fragen gestellt – „Run“ oder „Verwerfen“.")
+                )
+            return klaerung
+
+    def _nach_klaerung(self, klaerung: dict, starte: Callable[[], str]) -> str:
+        """Den zweiten Lauf einer Klärung starten. Es gelten die Bedingungen von „Run“; lehnt Forge
+        ab, bleibt die Klärung mit dem Grund stehen."""
+        try:
+            nachricht_id = starte()
+        except ForgeFehler as exc:
+            with self._lock:
+                self._grund = str(exc)
+            raise
+        with self._lock:
+            if self._klaerung is klaerung:
+                self._uebernimm_build(nachricht_id, klaerung)
+        return nachricht_id
+
+    def klaerung_run(self, antwort: str = "") -> str:
+        """„Run“ nach Fragen - mit oder ohne Antwort: dasselbe Paket als neue Nachricht, ergänzt um
+        die Fragen, die Antwort des Moderators und die Anweisung, jetzt zu bauen (Kriterium 15)."""
+        klaerung = self._klaerung_der_art(RUECKFRAGE)
+        text = klaerung_nachricht(klaerung["wuensche"], klaerung["fragen"], antwort)
+        return self._nach_klaerung(klaerung, lambda: self.forge.run(text, build_bilder=klaerung["bilder"]))
+
+    def klaerung_trotzdem(self) -> str:
+        """„Trotzdem bauen“ nach einer Ablehnung: derselbe Auftrag noch einmal, mit dem Zusatz von
+        Forge (Kriterium 17) - je Ablehnung einmal."""
+        klaerung = self._klaerung_der_art(ABGELEHNT)
+        return self._nach_klaerung(klaerung, lambda: self.forge.trotzdem(klaerung["nachricht"]))
+
+    def klaerung_verwerfen(self) -> None:
+        """„Verwerfen“: Die Wünsche des Pakets sind wieder offen, wie nach einem gescheiterten Build."""
+        self._gleiche_ab()
+        with self._lock:
+            klaerung = self._klaerung
+            if self._zustand != KLAERUNG or klaerung is None:
+                raise ForgeFehler(tr("Es steht keine Klärung an."))
+            self._klaerung = None
+            self._zustand = BEREIT
+            self._seit = None
             self._grund = None
             self._ergebnis = None
-            self._gekuerzt = False
-        return nachricht_id
+        self.speicher.setze_zustand(klaerung["kennungen"], wm.IM_BAU, wm.OFFEN)
 
     # --- „an Forge“ -------------------------------------------------------------------------
 
@@ -623,6 +737,16 @@ class ForgeModus:
             n = self.forge.nachricht(build["nachricht"]) if build is not None else None
             schritte = [z["text"] for z in n["zeilen"] if z["art"] == "werkzeug"] if n is not None else []
             return {"art": ART_BAUT, "seit": seit, "schritt": schritte[-1] if schritte else None}, hinweis
+        if zustand == KLAERUNG:
+            with self._lock:
+                klaerung = self._klaerung or {}
+            # Nach Fragen: die Fragen (höchstens drei); nach einer Ablehnung: der Grund.
+            return {
+                "art": ART_KLAERUNG,
+                "klaerung": klaerung.get("art"),
+                "fragen": list(klaerung.get("fragen") or []),
+                "grund": klaerung.get("grund") or "",
+            }, hinweis
         if zustand == VORSCHAU:
             laeuft, zuletzt = self.speicher.fenster_stand()
             if souffleur is None or not self._laeuft():
@@ -640,11 +764,17 @@ class ForgeModus:
         # ein Ergebnis oder einen Grund, ist das der Haupttext (Art ``bereit``) und der Hinweis die
         # zweite Zeile; sonst ist der Hinweis selbst der Haupttext.
         with self._lock:
+            ergebnis = dict(self._ergebnis) if self._ergebnis is not None else None
             bericht = {
-                "ergebnis": dict(self._ergebnis) if self._ergebnis is not None else None,
+                "ergebnis": ergebnis,
                 "grund": self._meldung or (kurz["meldung"] if not kurz["angeheftet"] else None),
                 "gekuerzt": self._gekuerzt,
             }
+        if ergebnis is not None:
+            # REQ-21, Kriterium 12: „Startbefehl vorgeschlagen“ - solange der Vorschlag im
+            # Forge-Fenster noch nicht übernommen ist.
+            n = self.forge.nachricht(ergebnis.pop("nachricht", None) or "")
+            ergebnis["startbefehl"] = bool(n is not None and n.get("vorschlag"))
         if hinweis is None or bericht["ergebnis"] is not None or bericht["grund"]:
             return {"art": ART_BEREIT, **bericht}, hinweis
         if hinweis == ART_EINLESEN:
@@ -680,7 +810,7 @@ class ForgeModus:
             # Transkript-Zeilen, zu denen es schon einen Wunsch gibt - „an Forge“ ist dort erledigt.
             "zeilen": sorted({z.segment_id for w in self.speicher.alle() for z in w.zitate}),
             "gesperrt": self._laeuft(),
-            "grund": grund,
+            "grund": grund,  # warum der letzte „Run“ abgelehnt wurde - in der Vorschau wie in der Klärung
             "paket": None,
         }
         if zustand == VORSCHAU:
@@ -768,11 +898,28 @@ def haenge_routen_an(app, modus: ForgeModus) -> None:
             raise HTTPException(422, tr("Feld „{feld}“ fehlt oder ist keine Zahl.", feld="fassung"))
         return _tu(lambda: modus.run(fassung))
 
+    @app.post("/api/forge/klaerung/run")
+    def api_forge_klaerung_run(body: dict = Body(...)):  # noqa: B008 - FastAPI liest den Rumpf so
+        """„Run“ nach Fragen (REQ-21): Die Antwort tippt der Moderator in der Souffleur-Karte; sie darf leer sein."""
+        antwort = body.get("antwort", "")
+        if not isinstance(antwort, str):
+            raise HTTPException(422, tr("Feld „{feld}“ fehlt oder ist kein Text.", feld="antwort"))
+        return _tu(lambda: modus.klaerung_run(antwort))
+
+    @app.post("/api/forge/klaerung/trotzdem")
+    def api_forge_klaerung_trotzdem():
+        return _tu(modus.klaerung_trotzdem)
+
+    @app.post("/api/forge/klaerung/verwerfen")
+    def api_forge_klaerung_verwerfen():
+        return _tu(modus.klaerung_verwerfen)
+
 
 __all__ = [
     "ANALYSIERT",
     "BAUT",
     "BEREIT",
+    "KLAERUNG",
     "VORSCHAU",
     "AnderesProjekt",
     "ForgeModus",

@@ -92,7 +92,8 @@ async function schalte() {
 
 // --- Zeile in der Souffleur-Karte -----------------------------------------------------------
 // Kein Zaehler: Die Zeile sagt immer genau eines (Statustext) und zeigt den Knopf des Zustands -
-// bereit: „Build“; analysiert: keinen; vorschau: „Zurück“ und „Run“; baut: „Stop“.
+// bereit: „Build“; analysiert: keinen; vorschau: „Zurück“ und „Run“; baut: „Stop“;
+// klaerung (REQ-21): nach Fragen Textfeld, „Run“ und „Verwerfen“, nach einer Ablehnung „Trotzdem bauen“ und „Verwerfen“.
 
 const ENDE = {
   erledigt: tr('erledigt'), ohne_aenderung: tr('ohne Änderung'), gescheitert: tr('gescheitert'), abgebrochen: tr('abgebrochen'),
@@ -120,6 +121,7 @@ function statusText(f) {
     case 'hoert_zu': return tr('hört weiter zu · zuletzt ausgewertet vor {s} s', { s: Math.max(0, Math.floor(f.jetzt - (st.seit || f.jetzt))) });
     case 'zieht_nicht_nach': return tr('zieht nicht nach: {grund}', { grund: st.grund || '' });
     case 'baut': return tr('baut seit {dauer}', { dauer: dauer(st.seit, f.jetzt) }) + (st.schritt ? ` · ${st.schritt}` : '');
+    case 'klaerung': return st.klaerung === 'abgelehnt' ? tr('abgelehnt – du entscheidest') : tr('Rückfrage des Agenten');
     default: return tr('bereit');
   }
 }
@@ -148,6 +150,7 @@ function zeichneZeile() {
   const vorschau = f.zustand === 'vorschau' && !!f.paket;
   const baut = f.zustand === 'baut';
   const bereit = f.zustand === 'bereit';
+  const klaerung = f.zustand === 'klaerung';
   $('sfForgeProjekt').textContent = f.projekt;
   $('sfForgeProjekt').title = f.ordner || '';
   const text = statusText(f);
@@ -175,13 +178,20 @@ function zeichneZeile() {
     : einlesenScharf && hinweis === 'kein_bestandsbild' ? EINLESEN_FRAGE
       : hinweis === 'einlesen' ? tr('liest Projekt ein … {dauer}', { dauer: dauer(f.hinweis_seit, f.jetzt) })
         : HINWEIS[hinweis];
-  $('sfForgeFenster').hidden = hinweis !== 'unbestaetigt';
+  // Derselbe Knopf fuehrt ins Forge-Fenster, wenn der Agent einen Startbefehl vorgeschlagen hat (REQ-21, Kriterium 12).
+  const vorschlag = bereit && !!(st.ergebnis && st.ergebnis.startbefehl);
+  if (vorschlag && !hinweis) {
+    $('sfForgeHinweis').hidden = false;
+    $('sfForgeHinweisText').textContent = tr('Startbefehl vorgeschlagen');
+  }
+  $('sfForgeFenster').hidden = !(hinweis === 'unbestaetigt' || vorschlag);
   $('sfForgeEinlesen').hidden = hinweis !== 'kein_bestandsbild';
   $('sfForgeEinlesen').disabled = arbeitet;
   if (hinweis !== 'kein_bestandsbild') entschaerfeEinlesen();
 
   // In bereit: warum die letzte Analyse scheiterte. In der Vorschau: warum „Run“ abgelehnt wurde.
   $('sfForgeErr').textContent = vorschau ? (f.grund || '') : (bereit && st.grund) || '';
+  zeichneKlaerung(f, klaerung);
 
   const liste = $('sfForgeListe');
   liste.hidden = !vorschau;
@@ -213,8 +223,36 @@ function zeichneZeile() {
     const dateien = e.dateien === 1 ? tr('1 Datei geändert') : tr('{n} Dateien geändert', { n: e.dateien });
     const antwort = e.antwort || e.grund || '';
     box.innerHTML = `<span class="tag forge" translate="no">Forge</span> <b>${esc(ENDE[e.zustand] || e.zustand || '')}</b> · ${esc(dateien)}`
+      + (e.startbefehl ? ` · <b>${esc(tr('Startbefehl vorgeschlagen'))}</b>` : '')
       + (antwort ? ` · <span class="antwort">${esc(antwort)}</span>` : '');
   }
+}
+
+/** Klaerung (REQ-21): Der Agent hat gefragt oder abgelehnt. Das Paket bleibt gehalten; nachgezogen wird nicht.
+ *  Was du in das Feld tippst, ist deine Anweisung an den Agenten - aus dem Transkript gelangt nichts hinein. */
+function zeichneKlaerung(f, klaerung) {
+  const box = $('sfForgeKlaerung');
+  if (!box) return;
+  box.hidden = !klaerung;
+  if (!klaerung) { $('sfForgeAntwort').value = ''; return; }
+  const st = f.status || {};
+  const fragt = st.klaerung === 'rueckfrage';
+  $('sfForgeKlaerungTitel').textContent = fragt ? tr('Der Agent fragt, bevor er baut:') : tr('Hier lässt sich nichts bauen:');
+  const fragen = $('sfForgeFragen');
+  fragen.hidden = !fragt;
+  const bild = JSON.stringify(st.fragen || []);
+  if (fragen.dataset.bild !== bild) {
+    fragen.dataset.bild = bild;
+    fragen.innerHTML = (st.fragen || []).map((frage) => `<li>${esc(frage)}</li>`).join('');
+  }
+  $('sfForgeGrund').hidden = fragt;
+  $('sfForgeGrund').textContent = fragt ? '' : (st.grund || '');
+  $('sfForgeAntwort').hidden = !fragt;
+  $('sfForgeKlaerungRun').hidden = !fragt;
+  $('sfForgeTrotzdem').hidden = fragt;
+  for (const id of ['sfForgeKlaerungRun', 'sfForgeTrotzdem', 'sfForgeVerwerfen']) $(id).disabled = arbeitet;
+  // Warum „Run“ bzw. „Trotzdem bauen“ abgelehnt wurde (etwa: ungesicherte Aenderungen) - die Klaerung bleibt.
+  $('sfForgeErr').textContent = f.grund || '';
 }
 
 // Derselbe Wortlaut wie im Forge-Fenster (forge.js).
@@ -296,6 +334,10 @@ if ($('souffleurForge')) {
     try { await post('/api/forge/einlesen', {}); } catch (err) { $('sfForgeErr').textContent = err.message; }
   };
   $('sfForgeZurueck').onclick = () => tu('/api/forge/build/zurueck');
+  // Klaerung (REQ-21): „Run“ mit oder ohne Antwort, „Trotzdem bauen“, „Verwerfen“.
+  $('sfForgeKlaerungRun').onclick = () => tu('/api/forge/klaerung/run', { antwort: $('sfForgeAntwort').value });
+  $('sfForgeTrotzdem').onclick = () => tu('/api/forge/klaerung/trotzdem');
+  $('sfForgeVerwerfen').onclick = () => tu('/api/forge/klaerung/verwerfen');
   $('sfForgeListe').addEventListener('click', (ev) => {
     const knopf = ev.target.closest('[data-streichen]');
     if (knopf) tu('/api/forge/build/streichen', { kennung: knopf.dataset.streichen });

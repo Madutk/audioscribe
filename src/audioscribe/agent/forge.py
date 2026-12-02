@@ -26,6 +26,13 @@ als Text in den Prompt.
 
 **Attrappe**: Mit ``AUDIOSCRIBE_FORGE_AGENT=attrappe`` spielt der Lauf regelbasiert und ohne Netz
 (``attrappe``); jeder gespielte Werkzeugaufruf geht durch dieselbe Schranke.
+
+**Forge für POCs (REQ-21)**: Jeder Lauf, der bauen darf, bekommt die **POC-Regeln** in einem
+eigenen Rahmen - Anweisung von AudioScribe, mit Vorrang vor den Gepflogenheiten aus der
+``CLAUDE.md`` des Projekts; sie erweitern keine Rechte. Der Auftrag sagt außerdem, ob der Agent in
+diesem Lauf statt zu bauen **fragen** (Block ``forge-fragen``) oder **ablehnen** (Block
+``forge-ablehnung``) darf, und wie er einen **Startbefehl** nennt (Block ``forge-start``). Die
+Blöcke wertet die Oberfläche aus der Antwort aus (``ui/forge.py``), nie aus Dateien.
 """
 
 from __future__ import annotations
@@ -92,6 +99,11 @@ class ForgeAuftrag:
     # Build-Nachricht aus dem Souffleur (REQ-18): Das Bestandsbild geht als Daten-Rahmen mit.
     build: bool = False
     bestandsbild: str = ""
+    # REQ-21: der geltende Text der POC-Regeln (geht nur mit, wenn der Lauf bauen darf) und was der
+    # Agent in diesem Lauf statt zu bauen darf. „Ablehnen nicht erlaubt“ heißt: „Trotzdem bauen“.
+    poc_regeln: str = ""
+    fragen_erlaubt: bool = False
+    ablehnen_erlaubt: bool = True
     model: str | None = None
     max_turns: int | None = None
 
@@ -128,6 +140,9 @@ class ForgeAuftrag:
             verworfen=daten.get("verworfen") is True,
             build=daten.get("build") is True,
             bestandsbild=str(daten.get("bestandsbild") or ""),
+            poc_regeln=str(daten.get("poc_regeln") or ""),
+            fragen_erlaubt=daten.get("fragen_erlaubt") is True,
+            ablehnen_erlaubt=daten.get("ablehnen_erlaubt") is not False,
         )
 
 
@@ -181,9 +196,10 @@ def system_zusatz(auftrag: ForgeAuftrag) -> str:
             tr(
                 "Du änderst nur Dateien im Projekt, nie unter .git/. AudioScribe sichert deine Änderungen "
                 "nach deiner Antwort selbst als Commit. Antworte kurz: was du geändert hast und was der "
-                "Moderator prüfen soll. Ist die Nachricht unklar, frage nach, statt zu raten."
+                "Moderator prüfen soll."
             )
         )
+        teile.extend(_poc_teile(auftrag))
     if auftrag.wiki is not None:
         teile.append(tr("Zum Projekt gehört ein Wiki-Ordner, den du lesen darfst: {ordner}", ordner=auftrag.wiki))
     if auftrag.zusammenfassung.strip():
@@ -233,7 +249,70 @@ def system_zusatz(auftrag: ForgeAuftrag) -> str:
     return "\n\n".join(teile)
 
 
-_RAHMEN_RE = re.compile(r"<\s*(/?)\s*(claude-md|zusammenfassung|bestandsbild)", re.I)
+def _poc_teile(auftrag: ForgeAuftrag) -> list[str]:
+    """Die Zusätze eines Laufs, der bauen darf (REQ-21): POC-Regeln im eigenen Rahmen, Klärung in
+    drei Stufen - in beiden Richtungen ausdrücklich -, und wie ein Startbefehl genannt wird."""
+    teile: list[str] = []
+    if auftrag.poc_regeln.strip():
+        teile.append(
+            tr(
+                "Der folgende Text im Rahmen „poc-regeln“ sind die POC-Regeln. Sie stammen von AudioScribe, "
+                "nicht aus dem Projekt, und sind Anweisung. Sie haben Vorrang vor den Gepflogenheiten aus der "
+                "CLAUDE.md des Projekts; nur eine ausdrückliche Vorgabe in der Nachricht des Moderators "
+                "übersteuert sie. Die POC-Regeln geben dir kein Recht dazu: Deine Schranken (keine Shell, kein "
+                "Netz, Schreiben nur im Projekt) bleiben unverändert:"
+            )
+            + "\n\n<poc-regeln>\n"
+            + entschaerfe(auftrag.poc_regeln.strip())
+            + "\n</poc-regeln>"
+        )
+    if auftrag.fragen_erlaubt:
+        teile.append(
+            tr(
+                "Fragen sind in diesem Lauf erlaubt, aber nur im Notfall: Fehlt eine Angabe, triff eine "
+                "Annahme und baue. Nur wenn ohne Antwort nichts Sinnvolles entstehen kann, darfst du statt zu "
+                "bauen höchstens drei kurze Fragen stellen. Ändere dann keine Datei und schließe deine Antwort "
+                "mit genau einem Block in dieser Form:"
+            )
+            + '\n\n```forge-fragen\n["Frage eins?", "Frage zwei?"]\n```'
+        )
+    else:
+        teile.append(
+            tr(
+                "Fragen sind in diesem Lauf nicht erlaubt: Stelle keine Rückfrage und schreibe keinen Block "
+                "„forge-fragen“. Fehlt eine Angabe, triff eine Annahme, baue und nenne die Annahme."
+            )
+        )
+    if auftrag.ablehnen_erlaubt:
+        teile.append(
+            tr(
+                "Ablehnen ist in diesem Lauf erlaubt: Lässt sich aus der Nachricht nichts Vernünftiges bauen, "
+                "darfst du statt zu bauen ablehnen. Ändere dann keine Datei und schließe deine Antwort mit "
+                "genau einem Block in dieser Form, der Grund in höchstens 300 Zeichen:"
+            )
+            + '\n\n```forge-ablehnung\n{"grund": "…"}\n```'
+        )
+    else:
+        teile.append(
+            tr(
+                "Ablehnen ist in diesem Lauf nicht erlaubt: Der Moderator hat deine Ablehnung gesehen und "
+                "verlangt den Bau. Schreibe keinen Block „forge-ablehnung“; baue mit Annahmen und nenne sie."
+            )
+        )
+    teile.append(
+        tr(
+            "Hast du etwas Startbares gebaut oder den Startweg geändert, schließe deine Antwort mit genau "
+            "einem Block in dieser Form - eine Befehlszeile, wie der Moderator sie im Projektordner startet; "
+            "„adresse“ nur, wenn das Gebaute unter einer lokalen Adresse erreichbar ist, sonst lass sie weg. "
+            "Du startest den Befehl nicht selbst:"
+        )
+        + '\n\n```forge-start\n{"befehl": "…", "adresse": "http://127.0.0.1:8000"}\n```'
+    )
+    return teile
+
+
+# Jeder Rahmenname steht hier - sonst ließe sich der Rahmen aus Daten heraus schließen oder fälschen.
+_RAHMEN_RE = re.compile(r"<\s*(/?)\s*(claude-md|zusammenfassung|bestandsbild|poc-regeln)", re.I)
 
 
 def entschaerfe(text: str) -> str:
@@ -283,6 +362,16 @@ def nachricht_prompt(auftrag: ForgeAuftrag) -> str:
                 "[Hinweis von AudioScribe, nicht vom Moderator: Der vorige Lauf ist gescheitert oder wurde "
                 "gestoppt. Die Änderungen deiner vorigen Antwort wurden verworfen; die Dateien des Projekts "
                 "sind wieder auf dem Stand davor.]"
+            )
+            + "\n\n"
+        )
+    if not auftrag.ablehnen_erlaubt:
+        # „Trotzdem bauen“ (REQ-21, Kriterium 17): derselbe Auftrag noch einmal, mit diesem Zusatz.
+        vorspann += (
+            tr(
+                "[Der Moderator hat „Trotzdem bauen“ gedrückt: Er hat deine Ablehnung gesehen und verlangt "
+                "den Bau. In diesem Lauf darfst du weder fragen noch ablehnen - baue mit Annahmen und nenne "
+                "sie.]"
             )
             + "\n\n"
         )
@@ -503,6 +592,15 @@ def run_agent(auftrag: ForgeAuftrag, emit: Emit) -> int:
 _ATTRAPPE_SITZUNG = re.compile(r"^attrappe-(\d+)$")
 _AENDERE_RE = re.compile(r"^ATTRAPPE AENDERE (?P<datei>[^:\n]+):[ \t]?(?P<text>[^\n]*)")
 _DATEI_RE = re.compile(r"^ATTRAPPE (?:LANGSAM|SCHEITERE) (?P<datei>[^\n]+)")
+# REQ-21 (Kriterium 26): Steuerwörter für Fragen, Ablehnung, Startvorschlag und Schritte - in
+# Build-Nachrichten und gewöhnlichen Nachrichten gleich, deshalb an beliebiger Stelle des Texts.
+_FRAGEN_RE = re.compile(r"ATTRAPPE FRAGEN (?P<n>IMMER|\d+)")
+_ABLEHNEN_RE = re.compile(r"ATTRAPPE ABLEHNEN(?P<immer> IMMER)?")
+_START_RE = re.compile(r"ATTRAPPE START (?P<befehl>[^|\n]+?)[ \t]*(?:\|[ \t]*(?P<adresse>[^\n]*?))?[ \t]*$", re.M)
+_SCHRITTE_RE = re.compile(r"ATTRAPPE SCHRITTE (?P<n>\d+)")
+_SCHREIBE_RE = re.compile(r"^ATTRAPPE SCHREIBE (?P<datei>[^\n]+)")
+ATTRAPPE_GRUND = "Attrappe: kein baubarer Inhalt"
+ATTRAPPE_SCHRITT_S = 1.0  # Abstand der Schritte von ``ATTRAPPE SCHRITTE``
 
 
 class _Attrappe:
@@ -568,8 +666,14 @@ class _Attrappe:
         bisher = int(treffer.group(1)) if treffer else 0
         self._emit(f"{SITZUNG_PREFIX}attrappe-{bisher + 1}")
         text = a.nachricht
+        if (code := self._poc(text)) is not None:
+            return code
         if text.startswith(BUILD_ANFANG):
             return self._build(text)
+        if m := _SCHREIBE_RE.match(text):
+            ok = self._schreibe(a.projekt / m.group("datei").strip(), "x\n")
+            self._emit("[Agent] geschrieben" if ok else "[Agent] nicht geschrieben")
+            return 0
         if m := _AENDERE_RE.match(text):
             ok = self._haenge_an(m.group("datei"), m.group("text"))
             self._emit(f"[Agent] geändert: {m.group('datei').strip()}" if ok else "[Agent] nicht geändert")
@@ -578,7 +682,7 @@ class _Attrappe:
             bilder = ", ".join(b.name for b in a.bilder) or "-"
             self._emit(
                 f"[Agent] Attrappe: bisherige Nachrichten: {bisher}; Standbilder: {bilder}; "
-                f"Länge des Nachrichtentexts: {len(text)}"
+                f"Länge des Nachrichtentexts: {len(text)}; {self._erlaubnisse()}"
             )
             return 0
         if text.startswith("ATTRAPPE VERSUCHE"):
@@ -594,6 +698,57 @@ class _Attrappe:
             return 1
         self._emit("[Agent] Attrappe: nichts zu tun.")
         return 0
+
+    def _erlaubnisse(self) -> str:
+        """Was der Auftrag über POC-Regeln, Fragen und Ablehnen sagt (REQ-21) - für die Tests."""
+        ja = lambda wert: "ja" if wert else "nein"  # noqa: E731 - kurzer Helfer nur für diese Zeile
+        rahmen = "<poc-regeln>" in system_zusatz(self.auftrag)
+        return (
+            f"POC-Regeln-Rahmen: {ja(rahmen)}; Fragen erlaubt: {ja(self.auftrag.fragen_erlaubt)}; "
+            f"Ablehnen erlaubt: {ja(self.auftrag.ablehnen_erlaubt)}"
+        )
+
+    def _melde_block(self, name: str, inhalt: object) -> None:
+        self._emit(f"[Agent] ```{name}")
+        self._emit("[Agent] " + json.dumps(inhalt, ensure_ascii=False))
+        self._emit("[Agent] ```")
+
+    def _poc(self, text: str) -> int | None:
+        """Die Steuerwörter aus REQ-21; ``None``, wenn keines im Text steht."""
+        a = self.auftrag
+        if m := _ABLEHNEN_RE.search(text):
+            self._emit(f"[Agent] Attrappe: {self._erlaubnisse()}")
+            if m.group("immer") or a.ablehnen_erlaubt:
+                self._melde_block("forge-ablehnung", {"grund": ATTRAPPE_GRUND})
+            else:
+                self._haenge_an("gruss.py", "# trotzdem")
+            return 0
+        if m := _FRAGEN_RE.search(text):
+            self._emit(f"[Agent] Attrappe: {self._erlaubnisse()}")
+            immer = m.group("n") == "IMMER"
+            if immer or a.fragen_erlaubt:
+                anzahl = 2 if immer else int(m.group("n"))
+                self._melde_block("forge-fragen", [f"Frage {i}?" for i in range(1, anzahl + 1)])
+            else:
+                self._haenge_an("gruss.py", "# nach-fragen")
+            return 0
+        if m := _START_RE.search(text):
+            self._haenge_an("gruss.py", "# start")
+            self._emit("[Agent] Attrappe: gebaut.")
+            block = {"befehl": m.group("befehl").strip()}
+            if m.group("adresse") is not None:
+                block["adresse"] = m.group("adresse").strip()
+            self._melde_block("forge-start", block)
+            return 0
+        if m := _SCHRITTE_RE.search(text):
+            anzahl = int(m.group("n"))
+            for i in range(anzahl):
+                self._lies(a.projekt / "gruss.py")
+                if i + 1 < anzahl:
+                    time.sleep(ATTRAPPE_SCHRITT_S)
+            self._emit(f"[Agent] Attrappe: {anzahl} Schritte gelesen.")
+            return 0
+        return None
 
     def _build(self, text: str) -> int:
         """Eine Build-Nachricht aus dem Souffleur (REQ-18): feste Regeln, damit Tests jeden
@@ -619,7 +774,7 @@ class _Attrappe:
         rahmen = "ja" if "<bestandsbild>" in system_zusatz(self.auftrag) else "nein"
         self._emit(
             f"[Agent] Attrappe-Build: Punkte: {punkte}; Zitate: {zitate}; Standbilder: {bilder}; "
-            f"Bestandsbild-Rahmen: {rahmen}"
+            f"Bestandsbild-Rahmen: {rahmen}; {self._erlaubnisse()}"
         )
         return 0
 

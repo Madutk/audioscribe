@@ -332,8 +332,8 @@ def antwort(n: dict) -> str:
 
 
 def gespeichert(welt: Welt, projekt: Path) -> dict:
-    datei = welt.config / fg.BESTAND_ORDNER / fg.projekt_kennung(str(projekt.resolve())) / fg.BESTAND_DATEI
-    return json.loads(datei.read_text(encoding="utf-8"))
+    """Das Aufgehobene - seit REQ-21 im Projekt: ``<Projekt>/.forge/bestand.json``."""
+    return json.loads((projekt / fg.FORGE_ORDNER / fg.BESTAND_DATEI).read_text(encoding="utf-8"))
 
 
 # =============================================================================================
@@ -663,8 +663,9 @@ def test_o_aufgehobenes_uebersteht_loesen_und_spart_den_agenten(welt):
     assert verbrauch["tokens"] == 12 and welt.kindstarts == 1
 
     welt.forge.loesen()
-    kennung = fg.projekt_kennung(str(p.resolve()))
-    assert sorted(dateien(welt.config)) == [f"forge-bestand/{kennung}/bestand.json"]  # kein forge/
+    # REQ-21, Kriterium 8: Im Konfigurationsordner bleibt nichts; das Aufgehobene liegt im Projekt.
+    assert dateien(welt.config) == {} and (p / ".forge" / "bestand.json").is_file()
+    assert git(p, "status", "--porcelain") == ""
     assert welt.speicher.bestandsbild() == ""
 
     welt.forge.anheften(str(p))
@@ -681,7 +682,7 @@ def test_o_aufgehobenes_uebersteht_loesen_und_spart_den_agenten(welt):
         welt.forge.run("x")  # die Startbefehle bestätigt der Moderator nach jedem Anheften neu
 
     welt.forge.loesen(aufgehobenes=True)
-    assert dateien(welt.config) == {} and not (welt.config / fg.BESTAND_ORDNER / kennung).exists()
+    assert dateien(welt.config) == {} and not (p / ".forge").exists()
 
 
 def test_p_anderer_commit_liest_neu_ein_und_neu_einlesen_erzwingt_es(welt):
@@ -696,14 +697,13 @@ def test_p_anderer_commit_liest_neu_ein_und_neu_einlesen_erzwingt_es(welt):
     assert "neu.txt" in welt.forge.status()["bestandsbild"]["aufbau"]
     assert gespeichert(welt, p)["commit"] == git(p, "rev-parse", "HEAD")
 
-    alt = (welt.config / fg.BESTAND_ORDNER).rglob(fg.BESTAND_DATEI)
-    stempel = next(alt).stat().st_mtime_ns
+    stempel = (p / ".forge" / fg.BESTAND_DATEI).stat().st_mtime_ns
     welt.forge.neu_einlesen()
     assert welt.forge.status()["arbeit"] == "einlesen"
     assert welt.forge.warte()
     s = welt.forge.status()
     assert welt.kindstarts == 3 and s["zustand"] == fg.UNBESTAETIGT and s["bestandsbild"]["aus_aufgehobenem"] is False
-    assert next((welt.config / fg.BESTAND_ORDNER).rglob(fg.BESTAND_DATEI)).stat().st_mtime_ns != stempel  # ersetzt
+    assert (p / ".forge" / fg.BESTAND_DATEI).stat().st_mtime_ns != stempel  # ersetzt
 
     welt.forge.bestaetigen()
     vorher = (p / "gruss.py").read_bytes()
@@ -1111,11 +1111,20 @@ def test_am_run_uebergibt_das_paket_als_eine_nachricht(welt):
     assert git(p, "log", "-1", "--format=%s").startswith("forge: Build (3): ")
     assert git(p, "rev-list", "--count", "HEAD") == "2" and git(p, "branch", "--show-current").startswith("forge/")
     assert n["dateien"] == ["gruss.py"] and (p / "gruss.py").read_text(encoding="utf-8").endswith("# build\n")
-    assert antwort(n) == "Attrappe-Build: Punkte: 3; Zitate: 4; Standbilder: -; Bestandsbild-Rahmen: ja"
+    assert antwort(n) == (
+        "Attrappe-Build: Punkte: 3; Zitate: 4; Standbilder: -; Bestandsbild-Rahmen: ja; "
+        "POC-Regeln-Rahmen: ja; Fragen erlaubt: ja; Ablehnen erlaubt: ja"  # REQ-21
+    )
     s = welt.modus.status()
     assert s["zustand"] == fm.BEREIT and s["paket"] is None and s["status"]["art"] == "bereit"
     assert welt.zustaende() == {"W1": wm.UEBERGEBEN, "W2": wm.UEBERGEBEN, "W3": wm.UEBERGEBEN}
-    assert s["status"]["ergebnis"] == {"zustand": "erledigt", "dateien": 1, "antwort": antwort(n), "grund": None}
+    assert s["status"]["ergebnis"] == {
+        "zustand": "erledigt",
+        "dateien": 1,
+        "antwort": antwort(n)[: fm.ANTWORT_MAX],
+        "grund": None,
+        "startbefehl": False,  # REQ-21: kein Startbefehl vorgeschlagen
+    }
     # Das Ergebnis bleibt stehen bis zum nächsten „Build“.
     assert welt.modus.status()["status"]["ergebnis"] is not None
     welt.modus.an_forge(9)
@@ -1361,16 +1370,10 @@ def test_az_schranke_und_werkzeugliste_des_agenten_unveraendert():
         "Skill",
         "NotebookEdit",
     ]
-    # Die Schranke selbst (agent/guard.py) ist gegenüber dem Stand vor diesem Paket nicht angefasst.
-    geaendert = subprocess.run(
-        ["git", "diff", "--name-only", "316c26e", "--", "src/audioscribe/agent/guard.py"],
-        cwd=Path(__file__).parent.parent,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if geaendert.returncode == 0:  # ohne Git-Historie (Quellarchiv) entfällt der Vergleich
-        assert geaendert.stdout.strip() == ""
+    # Die Schranke selbst (agent/guard.py) war bis REQ-18 gegenüber ``316c26e`` nicht angefasst.
+    # REQ-21 (Kriterium 9) verlangt eine Verweigerung dazu - Schreiben unter ``.forge/`` -, keine
+    # Lockerung: Was vorher verweigert war, ist es weiterhin (die Tests der Schranke in
+    # ``test_forge.py`` laufen unverändert).
 
 
 def test_attrappe_des_souffleurs_liefert_wuensche_nach_festen_regeln():
@@ -1611,9 +1614,9 @@ def test_c_d_schalter_ueber_die_route(srv):
     assert srv.post("/api/forge/modus", {"an": True, "projekt": str(b)}).status_code == 200
     assert srv.post("/api/forge/loesen", {"aufgehobenes": True}).status_code == 200
     assert srv.client.get("/api/forge/modus").json() == {"an": False}
-    kennung_p, kennung_b = (fg.projekt_kennung(str(x.resolve())) for x in (p, b))
-    assert sorted(x.name for x in (konfig_ordner / fg.BESTAND_ORDNER).iterdir()) == [kennung_p]  # das von A bleibt
-    assert kennung_b != kennung_p
+    # REQ-21, Kriterium 8: Das Aufgehobene liegt im Projekt - das von A bleibt, das von B ist weg.
+    assert (p / ".forge" / fg.BESTAND_DATEI).is_file() and not (b / ".forge").exists()
+    assert not (konfig_ordner / fg.BESTAND_ORDNER).exists()
 
 
 def test_g_routen_bei_laufender_sitzung_im_forge_modus(srv):
@@ -2721,6 +2724,7 @@ def test_z16_z17_anheften_ohne_bestandsbild(welt):
         "dateien": 1,
         "antwort": antwort(n)[:200],
         "grund": None,
+        "startbefehl": False,
     }
     assert stand["status"]["ergebnis"]["antwort"].startswith("Attrappe-Build: Punkte: 1")
     # „Neu einlesen“ behebt es.
@@ -3117,3 +3121,300 @@ def test_live_ansicht_hat_drei_spalten_und_die_einstellungen_stehen_links():
     assert "live-main" in vorfahren["liveText"] and "live-side" not in vorfahren["liveText"]
     assert "live-aside" in vorfahren["souffleur"] and "live-side" not in vorfahren["souffleur"]
     assert "live-aside" in vorfahren["souffleurForgeOn"]  # der Schalter „Forge“ sitzt in der Souffleur-Karte
+
+
+# =============================================================================================
+# REQ-21 (WP-21): Forge für POCs in der Souffleur-Karte - neues POC (g), Klärung (ae bis aj),
+# Hinweis auf den Startvorschlag. Die Buchstaben sind die Testfälle aus dem Work Package WP-21;
+# die übrigen Fälle stehen in ``test_forge.py``.
+# =============================================================================================
+
+
+def lege_poc_an(welt: Welt, name: str = "demo-1") -> Path:
+    ort = welt.tmp / "ort"
+    ort.mkdir(exist_ok=True)
+    welt.forge.neues_poc(str(ort), name)
+    return (ort / name).resolve()
+
+
+def build_im_poc(welt: Welt, signal: str) -> tuple[Path, str]:
+    """Neues POC, Forge-Modus an, eine Sitzung; ein Wunsch von Hand, dessen Zeile ``signal`` enthält,
+    und einer aus dem Gespräch; Vorschau und „Run“. Liefert Projekt und Kennung der Nachricht."""
+    p = lege_poc_an(welt)
+    welt.modus.einschalten(str(p))
+    welt.starte_sitzung()
+    welt.segmente[60] = seg(60, f"Und dann noch {signal} bitte.")
+    assert welt.modus.an_forge(60)["neu"] and welt.modus.an_forge(4)["neu"]
+    stand = welt.vorschau()
+    assert kennungen(stand) == ["W1", "W2"]
+    nid = welt.modus.run(stand["paket"]["fassung"])
+    assert welt.forge.warte()
+    return p, nid
+
+
+def _auftraege(welt: Welt) -> list[dict]:
+    auftraege: list[dict] = []
+    echt = welt.forge._kind
+
+    def kind(auftrag, *args, **kw):
+        auftraege.append(dict(auftrag))
+        return echt(auftrag, *args, **kw)
+
+    welt.forge._kind = kind
+    return auftraege
+
+
+def test_poc_g_neues_poc_zeigt_bereit(srv):
+    ort = srv.tmp / "ort"
+    ort.mkdir()
+    assert srv.post("/api/forge/poc", {"ort": str(ort), "name": "demo-1"}).status_code == 200
+    # Der Schalter „Forge“ mit dem schon angehefteten Ordner: Anheften und Zustand bleiben, wie sie sind.
+    assert srv.post("/api/forge/modus", {"an": True, "projekt": str(ort / "demo-1")}).status_code == 200
+    block = srv.live()["forge_modus"]
+    assert block["an"] and block["zustand"] == "bereit" and block["projekt"] == "demo-1"
+    # nicht „kein Bestandsbild“ und nicht „Startbefehle nicht bestätigt“ (Kriterium 6)
+    assert block["status"]["art"] == "bereit" and block["hinweis"] is None
+    assert block["status"]["ergebnis"] is None and block["status"]["grund"] is None
+    assert srv.client.get("/api/forge/status").json()["zustand"] == "bestaetigt"
+    assert srv.kindstarts == 0  # kein Agentenlauf
+
+
+def test_poc_ae_af_fragen_fuehren_in_die_klaerung_und_run_baut_mit_der_antwort(welt):
+    auftraege = _auftraege(welt)
+    p, nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    assert welt.forge.nachricht(nid)["zustand"] == fg.RUECKFRAGE
+    s = welt.modus.status()
+    assert s["zustand"] == fm.KLAERUNG and s["paket"] is None
+    assert s["status"] == {"art": "klaerung", "klaerung": "rueckfrage", "fragen": ["Frage 1?", "Frage 2?"], "grund": ""}
+    assert welt.zustaende() == {"W1": wm.IM_BAU, "W2": wm.IM_BAU}  # das Paket bleibt gehalten
+    assert git(p, "log", "--format=%s") == "forge: new POC"
+    with pytest.raises(fg.ForgeFehler, match="Klärung"):
+        welt.modus.build()  # „Build“ gibt es in der Klärung nicht
+    with pytest.raises(fg.ForgeFehler, match="Fragen gestellt"):
+        welt.modus.klaerung_trotzdem()  # „Trotzdem bauen“ gehört zur Ablehnung
+    # af: „Run“ mit Antwort
+    nid2 = welt.modus.klaerung_run("aus der\nCSV")
+    assert welt.modus.status()["zustand"] == fm.BAUT
+    assert welt.forge.warte()
+    n2 = welt.forge.nachricht(nid2)
+    erste, zweite = auftraege[-2]["nachricht"], auftraege[-1]["nachricht"]
+    assert zweite.startswith(erste + "\n\n")  # dasselbe Paket: alle Punkte und Zitate
+    assert "1. Und dann noch ATTRAPPE FRAGEN 2 bitte." in zweite and f"2. {ABSAETZE[4]['text']}" in zweite
+    assert zweite[len(erste) :].strip().splitlines() == [
+        "Rückfragen des Agenten zu diesem Build:",
+        "- Frage 1?",
+        "- Frage 2?",
+        "Antwort des Moderators: aus der CSV",  # einzeilig
+        "Baue jetzt. Für alles, was damit nicht beantwortet ist, triffst du Annahmen und nennst sie.",
+    ]
+    assert auftraege[-1]["build"] is True and auftraege[-1]["fragen_erlaubt"] is False
+    assert n2["zustand"] == fg.ERLEDIGT and n2["build"] is True
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"]["zustand"] == "erledigt"
+    assert welt.zustaende() == {"W1": wm.UEBERGEBEN, "W2": wm.UEBERGEBEN}
+    assert git(p, "show", "--name-only", "--format=", "HEAD") == "gruss.py"
+
+
+def test_poc_ag_run_ohne_antwort_sagt_keine_antwort(welt):
+    auftraege = _auftraege(welt)
+    _p, _nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    nid2 = welt.modus.klaerung_run("  \n ")
+    assert welt.forge.warte()
+    assert "Antwort des Moderators: keine Antwort" in auftraege[-1]["nachricht"]
+    assert "- Frage 1?\n- Frage 2?" in auftraege[-1]["nachricht"]
+    assert welt.forge.nachricht(nid2)["zustand"] == fg.ERLEDIGT
+    assert welt.modus.status()["zustand"] == fm.BEREIT
+    assert welt.zustaende() == {"W1": wm.UEBERGEBEN, "W2": wm.UEBERGEBEN}
+
+
+def test_poc_ah_verwerfen_macht_die_wuensche_wieder_offen(welt):
+    p, _nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    assert welt.modus.status()["zustand"] == fm.KLAERUNG
+    welt.modus.klaerung_verwerfen()
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and s["status"]["art"] == "bereit" and s["status"]["ergebnis"] is None
+    assert welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN}
+    assert git(p, "log", "--format=%s") == "forge: new POC"
+    with pytest.raises(fg.ForgeFehler, match="keine Klärung"):
+        welt.modus.klaerung_verwerfen()
+    assert kennungen(welt.vorschau()) == ["W1", "W2"]  # wie nach einem gescheiterten Build: in alter Reihenfolge
+
+
+def test_poc_ai_ablehnung_und_trotzdem_bauen_in_der_karte(welt):
+    auftraege = _auftraege(welt)
+    p, nid = build_im_poc(welt, "ATTRAPPE ABLEHNEN")
+    assert welt.forge.nachricht(nid)["zustand"] == fg.ABGELEHNT
+    s = welt.modus.status()
+    assert s["zustand"] == fm.KLAERUNG
+    assert s["status"] == {
+        "art": "klaerung",
+        "klaerung": "abgelehnt",
+        "fragen": [],
+        "grund": "Attrappe: kein baubarer Inhalt",
+    }
+    assert welt.zustaende() == {"W1": wm.IM_BAU, "W2": wm.IM_BAU}
+    with pytest.raises(fg.ForgeFehler, match="abgelehnt"):
+        welt.modus.klaerung_run("egal")  # „Run“ mit Antwort gehört zu den Fragen
+    nid2 = welt.modus.klaerung_trotzdem()
+    assert welt.modus.status()["zustand"] == fm.BAUT
+    assert welt.forge.warte()
+    assert auftraege[-1]["nachricht"] == auftraege[-2]["nachricht"]  # derselbe Auftrag
+    assert auftraege[-1]["build"] is True and auftraege[-1]["ablehnen_erlaubt"] is False
+    assert welt.forge.nachricht(nid2)["zustand"] == fg.ERLEDIGT
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"]["zustand"] == "erledigt"
+    assert welt.zustaende() == {"W1": wm.UEBERGEBEN, "W2": wm.UEBERGEBEN}
+    assert (p / "gruss.py").read_text(encoding="utf-8") == "# trotzdem\n"
+
+
+def test_poc_17_lehnt_der_agent_dennoch_ab_geht_die_zeile_nach_bereit(welt):
+    _p, _nid = build_im_poc(welt, "ATTRAPPE ABLEHNEN IMMER")
+    assert welt.modus.status()["zustand"] == fm.KLAERUNG
+    nid2 = welt.modus.klaerung_trotzdem()
+    assert welt.forge.warte() and welt.forge.nachricht(nid2)["zustand"] == fg.OHNE_AENDERUNG
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"]["zustand"] == "ohne_aenderung"
+    assert welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN}  # wie REQ-18, Kriterium 28
+
+
+def test_poc_aj_in_der_klaerung_wird_nicht_nachgezogen(welt):
+    _p, _nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    assert welt.modus.status()["zustand"] == fm.KLAERUNG and welt.speicher.zieht_nach() is False
+    ki = welt.sitzung.ki
+    aufrufe = len(ki.aufrufe)
+    welt.sitzung.fenster([seg(92, "Der Titel soll fett sein, wer entscheidet das?")])
+    assert all("forge" not in a.kontext for a in ki.aufrufe[aufrufe:])  # kein Forge-Zusatz, keine Analyse
+    assert len(welt.speicher.alle()) == 2 and 92 not in welt.speicher.ausgewertet()
+    s = welt.modus.status()
+    assert s["zustand"] == fm.KLAERUNG and s["status"]["fragen"] == ["Frage 1?", "Frage 2?"]
+    assert welt.zustaende() == {"W1": wm.IM_BAU, "W2": wm.IM_BAU}
+
+
+def test_poc_klaerung_run_haelt_die_bedingungen_von_run_ein(welt):
+    p, _nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    (p / "von-hand.txt").write_text("x\n", encoding="utf-8")
+    with pytest.raises(fg.ForgeFehler, match="ungesicherte Änderungen"):
+        welt.modus.klaerung_run("egal")
+    s = welt.modus.status()
+    assert s["zustand"] == fm.KLAERUNG and "ungesicherte Änderungen" in s["grund"]  # die Klärung bleibt, mit Grund
+    assert welt.zustaende() == {"W1": wm.IM_BAU, "W2": wm.IM_BAU}
+    (p / "von-hand.txt").unlink()
+    welt.modus.klaerung_run("jetzt")
+    assert welt.forge.warte() and welt.modus.status()["zustand"] == fm.BEREIT
+
+
+def test_poc_klaerung_endet_mit_der_naechsten_sitzung_und_mit_loesen(welt):
+    _p, _nid = build_im_poc(welt, "ATTRAPPE FRAGEN 2")
+    assert welt.modus.status()["zustand"] == fm.KLAERUNG
+    welt.beende_sitzung()
+    welt.starte_sitzung()  # nächste Sitzung: Wünsche und Klärung enden
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and welt.speicher.alle() == []
+    with pytest.raises(fg.ForgeFehler, match="keine Klärung"):
+        welt.modus.klaerung_run("zu spät")
+
+
+def test_poc_klaerung_endet_mit_loesen_und_schalter_aus(welt):
+    p, _nid = build_im_poc(welt, "ATTRAPPE ABLEHNEN")
+    assert welt.modus.status()["zustand"] == fm.KLAERUNG
+    welt.beende_sitzung()
+    welt.modus.ausschalten()  # Schalter aus: Was gehalten war, ist wieder offen
+    assert welt.zustaende() == {"W1": wm.OFFEN, "W2": wm.OFFEN}
+    welt.modus.einschalten(str(p))
+    assert welt.modus.status()["zustand"] == fm.BEREIT
+    welt.forge.loesen()
+    welt.modus.nach_loesen()
+    assert welt.modus.status() == {"an": False} and welt.speicher.alle() == []
+
+
+def test_poc_trotzdem_bauen_im_forge_fenster_nimmt_die_zeile_mit(welt):
+    _p, nid = build_im_poc(welt, "ATTRAPPE ABLEHNEN")
+    assert welt.modus.status()["zustand"] == fm.KLAERUNG
+    nid2 = welt.forge.trotzdem(nid)  # der Knopf an der Nachricht im Forge-Fenster
+    assert welt.modus.status()["zustand"] in (fm.BAUT, fm.BEREIT)
+    assert welt.forge.warte() and welt.forge.nachricht(nid2)["zustand"] == fg.ERLEDIGT
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"]["zustand"] == "erledigt"
+    assert welt.zustaende() == {"W1": wm.UEBERGEBEN, "W2": wm.UEBERGEBEN}
+
+
+def test_poc_startvorschlag_steht_im_ergebnis_bis_zur_uebernahme(welt):
+    """Kriterium 12: Die Souffleur-Karte zeigt im Ergebnis des Builds „Startbefehl vorgeschlagen“."""
+    _p, nid = build_im_poc(welt, "ATTRAPPE START python gruss.py")
+    n = welt.forge.nachricht(nid)
+    assert n["zustand"] == fg.ERLEDIGT and n["vorschlag"]["befehl"].startswith("python gruss.py")
+    s = welt.modus.status()
+    assert s["zustand"] == fm.BEREIT and s["status"]["ergebnis"]["startbefehl"] is True
+    assert "nachricht" not in s["status"]["ergebnis"]
+    welt.forge.uebernimm_startbefehl(nid)
+    assert welt.modus.status()["status"]["ergebnis"]["startbefehl"] is False
+    assert welt.forge.status()["zustand"] == fg.BESTAETIGT
+
+
+def test_poc_klaerung_ueber_die_routen(srv):
+    ort = srv.tmp / "ort"
+    ort.mkdir()
+    assert srv.post("/api/forge/poc", {"ort": str(ort), "name": "demo-1"}).status_code == 200
+    assert srv.post("/api/forge/modus", {"an": True, "projekt": str(ort / "demo-1")}).status_code == 200
+    assert srv.post("/api/forge/klaerung/run", {"antwort": "x"}).status_code == 409  # keine Klärung
+    assert srv.post("/api/forge/klaerung/verwerfen").status_code == 409
+
+    def wunsch_und_run(kennung: int, text: str) -> None:
+        srv.modus.speicher.von_hand({"id": kennung, "text": text, "speaker": "Ich", "start": 1.0, "end": 2.0})
+        stand = srv.post("/api/forge/build/analyse").json()["forge_modus"]
+        assert stand["zustand"] == "vorschau"
+        assert srv.post("/api/forge/build/run", {"fassung": stand["paket"]["fassung"]}).status_code == 200
+        assert srv.forge.warte()
+
+    wunsch_und_run(70, "Bitte ATTRAPPE FRAGEN 2 einbauen.")
+    block = srv.live()["forge_modus"]
+    assert block["zustand"] == "klaerung" and block["status"]["fragen"] == ["Frage 1?", "Frage 2?"]
+    assert srv.post("/api/forge/klaerung/run", {"antwort": 5}).status_code == 422
+    assert srv.post("/api/forge/klaerung/trotzdem").status_code == 409
+    r = srv.post("/api/forge/klaerung/run", {"antwort": "aus der CSV"})
+    assert r.status_code == 200 and r.json()["forge_modus"]["zustand"] == "baut"
+    assert srv.forge.warte() and srv.live()["forge_modus"]["zustand"] == "bereit"
+    wunsch_und_run(71, "Bitte ATTRAPPE ABLEHNEN IMMER einbauen.")
+    block = srv.live()["forge_modus"]
+    assert block["zustand"] == "klaerung" and block["status"]["grund"] == "Attrappe: kein baubarer Inhalt"
+    r = srv.post("/api/forge/klaerung/verwerfen")
+    assert r.status_code == 200 and r.json()["forge_modus"]["zustand"] == "bereit"
+    wunsch_und_run(72, "Noch einmal bitte.")  # das Paket trägt den wieder offenen Wunsch mit ABLEHNEN IMMER
+    assert srv.live()["forge_modus"]["zustand"] == "klaerung"
+    r = srv.post("/api/forge/klaerung/trotzdem")
+    assert r.status_code == 200 and srv.forge.warte()
+    block = srv.live()["forge_modus"]
+    assert block["zustand"] == "bereit" and block["status"]["ergebnis"]["zustand"] == "ohne_aenderung"
+
+
+def test_poc_karte_hat_klaerung_und_den_hinweis_auf_den_startvorschlag():
+    """Kriterien 12, 15 und 16: Struktur und Verdrahtung der Zeile in der Souffleur-Karte (ohne Browser)."""
+    html, js = _text("index.html"), _text("js/forge-modus.js")
+    karte = html[html.index('id="souffleurForge"') : html.index('id="souffleurBody"')]
+    for kennung in (
+        "sfForgeKlaerung",
+        "sfForgeKlaerungTitel",
+        "sfForgeFragen",
+        "sfForgeGrund",
+        "sfForgeAntwort",  # das Textfeld für die Antwort
+        "sfForgeKlaerungRun",
+        "sfForgeTrotzdem",
+        "sfForgeVerwerfen",
+    ):
+        assert f'id="{kennung}"' in karte, kennung
+    assert '<div class="sf-forge-klaerung" id="sfForgeKlaerung" hidden>' in karte  # ohne Klärung nicht im Bild
+    assert ">Trotzdem bauen</button>" in karte and ">Verwerfen</button>" in karte
+    assert "case 'klaerung':" in js and "const klaerung = f.zustand === 'klaerung';" in js
+    assert "tu('/api/forge/klaerung/run', { antwort: $('sfForgeAntwort').value })" in js
+    assert "tu('/api/forge/klaerung/trotzdem')" in js and "tu('/api/forge/klaerung/verwerfen')" in js
+    assert (
+        "tr('Hier lässt sich nichts bauen:')" in js
+        and "$('sfForgeGrund').textContent = fragt ? '' : (st.grund || '');" in js
+    )
+    # nach Fragen: Feld und „Run“; nach einer Ablehnung: „Trotzdem bauen“ - „Verwerfen“ in beiden Fällen
+    assert "$('sfForgeAntwort').hidden = !fragt;" in js and "$('sfForgeKlaerungRun').hidden = !fragt;" in js
+    assert "$('sfForgeTrotzdem').hidden = fragt;" in js
+    # Kriterium 12: Hinweis im Ergebnis, der vorhandene Knopf führt ins Forge-Fenster
+    assert "tr('Startbefehl vorgeschlagen')" in js
+    assert "$('sfForgeFenster').hidden = !(hinweis === 'unbestaetigt' || vorschlag);" in js
+    assert ".sf-forge-klaerung[hidden]" in _text("style.css")

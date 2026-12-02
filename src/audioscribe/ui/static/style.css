@@ -711,3 +711,12 @@ body.pip .pip-bar { display: flex; align-items: center; gap: var(--s2); margin: 
 .seg .an-forge:disabled { cursor: default; border-style: dashed; color: var(--fg-faint); }
 body.forge-modus .seg:not(.partial) .an-forge { display: inline-flex; }
 .sf-forge-hinweis button.scharf { outline: 2px solid var(--warn); outline-offset: 2px; }
+/* Klaerung (REQ-21): Fragen oder Ablehnung des Agenten, Antwortfeld, „Run“ / „Trotzdem bauen“ / „Verwerfen“ */
+.sf-forge-klaerung { margin-top: var(--s2); padding: var(--s2) var(--s3); border-left: 3px solid var(--warn); background: var(--surface);
+                     border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font-size: 13px; line-height: 1.4; }
+.sf-forge-klaerung[hidden], .sf-forge-klaerung [hidden] { display: none; }
+.sf-forge-klaerung-titel { margin: 0 0 4px; font-weight: 600; }
+.sf-forge-fragen { margin: 0 0 var(--s2); padding-left: 20px; overflow-wrap: anywhere; }
+.sf-forge-grund { margin: 0 0 var(--s2); overflow-wrap: anywhere; }
+.sf-forge-klaerung textarea { width: 100%; min-height: 48px; margin: 0 0 var(--s2); font-size: 13px; resize: vertical; }
+.sf-forge-klaerung-knoepfe { display: flex; gap: var(--s2); flex-wrap: wrap; }

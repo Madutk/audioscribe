@@ -62,6 +62,22 @@
         <button type="submit" id="fAnheftenBtn">Anheften und einlesen</button>
       </form>
 
+      <!-- Neues POC (REQ-21): Ordner, Git-Repo und CLAUDE.md legt der Server an - ohne Agent; „Run“ ist sofort frei -->
+      <form id="fPoc" class="forge-poc" hidden>
+        <h3 id="fPocTitel">Neues POC</h3>
+        <p class="hint">Legt am Ort einen neuen Ordner mit Git-Repo und einer CLAUDE.md mit den POC-Regeln an und heftet ihn an.
+          „Run“ ist sofort frei – ohne Einlesen, ohne Bestätigung.</p>
+        <div class="field"><label for="fPocOrt">Ort (ein vorhandener Ordner, in keinem Git-Repo)</label>
+          <div class="input-group">
+            <input type="text" id="fPocOrt" autocomplete="off" spellcheck="false" placeholder="/Pfad/zu/meinen/POCs" />
+            <button class="secondary" type="button" id="fPocOrtWahl" aria-label="Ort für das neue POC wählen" hidden><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>Ordner wählen …</button>
+          </div></div>
+        <div class="field"><label for="fPocName">Name (Buchstaben, Ziffern, „-“ und „_“; höchstens 60 Zeichen)</label>
+          <input type="text" id="fPocName" autocomplete="off" spellcheck="false" maxlength="60" placeholder="mein-poc" /></div>
+        <p class="err" id="fPocMeldung" role="alert"></p>
+        <button type="submit" id="fPocBtn"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>POC anlegen</button>
+      </form>
+
       <div id="fLiest" hidden>
         <p><span class="badge laeuft">Der Agent liest sich ein</span></p>
         <p class="hint">Er darf nur lesen – keine Datei wird geändert, kein Befehl gestartet.</p>
@@ -105,6 +121,25 @@
           <button type="button" class="danger sm" id="fLoesen">Lösen</button>
         </div>
       </div>
+    </section>
+
+    <!-- POC-Regeln (REQ-21): der Text, der mit jedem Lauf mitgeht, der bauen darf; gilt fuer alle Projekte -->
+    <section class="card" id="fRegelnKarte" aria-labelledby="fRegelnTitel">
+      <details class="forge-regeln" id="fRegelnBox">
+        <summary><h2 id="fRegelnTitel">POC-Regeln</h2>
+          <span class="badge" id="fRegelnStand" hidden></span></summary>
+        <p class="hint">Gehen mit jedem „Run“ und jedem Build an den Agenten und haben dort Vorrang vor der CLAUDE.md des Projekts.
+          Ein neues POC bekommt diesen Text als CLAUDE.md. Der Text gilt für alle Projekte; höchstens 4.000 Zeichen.</p>
+        <div class="field"><label for="fRegeln">Text der POC-Regeln</label>
+          <textarea id="fRegeln" class="forge-regeln-text" spellcheck="false"></textarea></div>
+        <p class="err" id="fRegelnMeldung" role="alert"></p>
+        <div class="row forge-knoepfe">
+          <button type="button" id="fRegelnSpeichern">Speichern</button>
+          <button type="button" class="secondary" id="fRegelnStandard">Auf Standard zurücksetzen</button>
+          <span class="spacer"></span>
+          <span class="hint" id="fRegelnZahl"></span>
+        </div>
+      </details>
     </section>
 
     <!-- Play: einen Startbefehl selbst starten; die Ausgabe sieht nur der Moderator -->
