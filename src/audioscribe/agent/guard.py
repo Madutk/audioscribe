@@ -160,6 +160,13 @@ def _unter_git(target: Path, wurzel: Path) -> bool:
     return any(teil.casefold() == ".git" for teil in target.relative_to(wurzel).parts)
 
 
+def _unter_forge(target: Path, wurzel: Path) -> bool:
+    """Ist ``target`` (unter ``wurzel``) der Ordner ``.forge`` des Projekts oder liegt es darin?
+    Ohne Rücksicht auf Groß-/Kleinschreibung, wie bei ``.git``."""
+    teile = target.relative_to(wurzel).parts
+    return bool(teile) and teile[0].casefold() == ".forge"
+
+
 def _glob_wurzel(muster: object, wurzel: Path) -> Path | None | bool:
     """Für ein Glob-Muster mit eigenem Pfad (absolut, ``~`` oder ``..``): der feste Anfang, aufgelöst.
     ``None`` = das Muster bleibt im Suchordner; ``False`` = nicht prüfbar, also verweigern."""
@@ -216,7 +223,8 @@ def check_forge_tool(
     """Schranke des Forge-Agenten (REQ-17, Kriterium 11) - fest im Code, kein Schalter lockert sie.
 
     Keine Shell und kein Werkzeug, das ins Netz geht. Schreiben nur im Projekt, nie unter
-    ``.git/``, nie in eine Datei, die Git ignoriert, und nie in eine ``.gitignore``. Lesen nur im Projekt, im Wiki-Ordner und genau die Dateien in ``bilder`` (die
+    ``.git/``, nie unter ``.forge/`` (REQ-21: dort liegt, was Forge aufhebt), nie in eine Datei, die
+    Git ignoriert, und nie in eine ``.gitignore``. Lesen nur im Projekt, im Wiki-Ordner und genau die Dateien in ``bilder`` (die
     Standbilder, die mit einer Nachricht dieses Gesprächs mitgegangen sind). Jedes Werkzeug, das
     nicht auf der Liste steht, wird verweigert. ``nur_lesen``: der Lauf „Einlesen“ - nur
     ``Read``, ``Glob``, ``Grep``.
@@ -243,6 +251,12 @@ def check_forge_tool(
             )
         if _unter_git(target, wurzel):
             return Entscheidung(False, tr("Unter .git/ schreibt der Forge-Agent nie ({ziel}).", ziel=target))
+        if _unter_forge(target, wurzel):
+            # REQ-21, Kriterium 9: ausdrücklich - auch wenn ``.forge/`` (noch) nicht ausgeschlossen ist.
+            return Entscheidung(
+                False,
+                tr("Unter .forge/ schreibt der Forge-Agent nie – dort liegt, was Forge aufhebt ({ziel}).", ziel=target),
+            )
         if target.name.casefold() == ".gitignore":
             # Sonst höbe der Agent das Verbot unten selbst auf: Regel streichen, dann ist die Datei schreibbar.
             return Entscheidung(

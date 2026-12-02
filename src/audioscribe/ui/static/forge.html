@@ -59,7 +59,31 @@
             <button class="secondary" type="button" id="fWikiWahl" aria-label="Wiki-Ordner wählen" hidden><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>Ordner wählen …</button>
           </div></div>
         <p class="err" id="fMeldung" role="alert"></p>
+        <!-- Rueckfrage (REQ-21, Kriterium 6a): Der Ordner ist kein Git-Repo - erst „POC einrichten“ sendet die Bestaetigung -->
+        <div class="forge-poc-frage" id="fPocFrage" role="alertdialog" aria-labelledby="fPocFrageText" hidden>
+          <p id="fPocFrageText"></p>
+          <div class="row forge-knoepfe">
+            <button type="button" id="fPocFrageJa">POC einrichten</button>
+            <button type="button" class="secondary" id="fPocFrageNein">Abbrechen</button>
+          </div>
+        </div>
         <button type="submit" id="fAnheftenBtn">Anheften und einlesen</button>
+      </form>
+
+      <!-- Neues POC (REQ-21): Ordner, Git-Repo und CLAUDE.md legt der Server an - ohne Agent; „Run“ ist sofort frei -->
+      <form id="fPoc" class="forge-poc" hidden>
+        <h3 id="fPocTitel">Neues POC</h3>
+        <p class="hint">Legt am Ort einen neuen Ordner mit Git-Repo und einer CLAUDE.md mit den POC-Regeln an und heftet ihn an.
+          „Run“ ist sofort frei – ohne Einlesen, ohne Bestätigung.</p>
+        <div class="field"><label for="fPocOrt">Ort (ein vorhandener Ordner, in keinem Git-Repo)</label>
+          <div class="input-group">
+            <input type="text" id="fPocOrt" autocomplete="off" spellcheck="false" placeholder="/Pfad/zu/meinen/POCs" />
+            <button class="secondary" type="button" id="fPocOrtWahl" aria-label="Ort für das neue POC wählen" hidden><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>Ordner wählen …</button>
+          </div></div>
+        <div class="field"><label for="fPocName">Name (Buchstaben, Ziffern, „-“ und „_“; höchstens 60 Zeichen)</label>
+          <input type="text" id="fPocName" autocomplete="off" spellcheck="false" maxlength="60" placeholder="mein-poc" /></div>
+        <p class="err" id="fPocMeldung" role="alert"></p>
+        <button type="submit" id="fPocBtn"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>POC anlegen</button>
       </form>
 
       <div id="fLiest" hidden>
@@ -107,6 +131,25 @@
       </div>
     </section>
 
+    <!-- POC-Regeln (REQ-21): der Text, der mit jedem Lauf mitgeht, der bauen darf; gilt fuer alle Projekte -->
+    <section class="card" id="fRegelnKarte" aria-labelledby="fRegelnTitel">
+      <details class="forge-regeln" id="fRegelnBox">
+        <summary><h2 id="fRegelnTitel">POC-Regeln</h2>
+          <span class="badge" id="fRegelnStand" hidden></span></summary>
+        <p class="hint">Gehen mit jedem „Run“ und jedem Build an den Agenten und haben dort Vorrang vor der CLAUDE.md des Projekts.
+          Ein neues POC bekommt diesen Text als CLAUDE.md. Der Text gilt für alle Projekte; höchstens 4.000 Zeichen.</p>
+        <div class="field"><label for="fRegeln">Text der POC-Regeln</label>
+          <textarea id="fRegeln" class="forge-regeln-text" spellcheck="false"></textarea></div>
+        <p class="err" id="fRegelnMeldung" role="alert"></p>
+        <div class="row forge-knoepfe">
+          <button type="button" id="fRegelnSpeichern">Speichern</button>
+          <button type="button" class="secondary" id="fRegelnStandard">Auf Standard zurücksetzen</button>
+          <span class="spacer"></span>
+          <span class="hint" id="fRegelnZahl"></span>
+        </div>
+      </details>
+    </section>
+
     <!-- Play: einen Startbefehl selbst starten; die Ausgabe sieht nur der Moderator -->
     <section class="card" id="fPlayKarte" aria-labelledby="fPlayTitel" hidden>
       <div class="card-title"><h2 id="fPlayTitel">Play</h2>
@@ -138,6 +181,8 @@
     <div class="forge-paket" id="fPaket" hidden>
       <div class="forge-paket-kopf"><span class="badge laeuft">Build – Vorschau</span>
         <span class="hint" id="fPaketText"></span></div>
+      <!-- Diktat-Bloecke (REQ-22): der diktierte Wortlaut ganz, ueber den Wuenschen -->
+      <div class="forge-paket-bloecke" id="fPaketBloecke" translate="no"></div>
       <ol class="forge-paket-liste" id="fPaketListe"></ol>
       <p class="hint" id="fPaketWarten" hidden></p>
       <div class="forge-bildreihe" id="fPaketBilder"></div>

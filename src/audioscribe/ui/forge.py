@@ -9,10 +9,21 @@ Startbefehle selbst starten („Play“).
   Platte** - bei Forge leben sie im Speicher des Servers. Das gilt nur für Forge: Claude Code
   legt seine Sitzung selbst ab, außerhalb von Forge. **Ausnahme: Betreffzeilen im Aufgehobenen
   (REQ-18, Kriterium 9)** - der Betreff eines Forge-Commits enthält den Anfang der Nachricht.
-* **Das Aufgehobene** (REQ-18, Kriterien 7 bis 9) liegt neben ``forge/`` in
-  ``<config_dir>/forge-bestand/<Kennung des Projektordners>/bestand.json``: Projektordner,
-  Zusammenfassung, Startbefehle, Bestandsbild, der Commit, für den es gilt, und die Zeilen „Seit
-  dem Einlesen geändert“. Es übersteht „Lösen“; ``forge/`` wird dabei ganz entfernt.
+* **Das Aufgehobene** (REQ-18, Kriterien 7 bis 9; REQ-21, Kriterien 8 bis 10) liegt **im Projekt**:
+  ``<Projekt>/.forge/bestand.json`` - Projektordner, Zusammenfassung, Startbefehle, Bestandsbild,
+  der Commit, für den es gilt, und die Zeilen „Seit dem Einlesen geändert“. ``.forge/`` steht in
+  der lokalen Ausschlussliste des Repos (``info/exclude``), die Forge beim Anheften und Anlegen
+  einmal ergänzt; so bleibt ``git status`` leer, kein Commit enthält den Ordner, und ``clean``
+  lässt ihn stehen. Es übersteht „Lösen“; ``forge/`` im Konfigurationsordner wird dabei ganz
+  entfernt. Altbestand unter ``<config_dir>/forge-bestand/<Kennung>/`` wird beim Anheften ins
+  Projekt übernommen und dort gelöscht.
+* **POC-Regeln** (REQ-21): ein fester Text, der mit jedem Lauf mitgeht, der bauen darf. Ein
+  geänderter Text liegt in ``<config_dir>/forge-poc-regeln.md`` und gilt für alle Projekte.
+* **Neues POC** (REQ-21): Der Server legt Ordner, Git-Repo, ``CLAUDE.md`` und ``.forge/`` selbst
+  an - ohne Agent - und heftet das Projekt sofort ``bestaetigt`` an.
+* **Klärung** (REQ-21): Aus der **Antwort** des Agenten - nie aus Dateien - liest Forge die Blöcke
+  ``forge-fragen``, ``forge-ablehnung`` und ``forge-start``. Fragen, Grund und Vorschlag leben
+  wie der Verlauf nur im Speicher.
 * **Zurückgesetzt wird nur, was Forge gehört:** ``reset --hard`` und ``clean`` laufen nur, wenn
   ``HEAD`` auf dem Forge-Branch und genau auf dem Stand vor der Nachricht steht. Sonst fasst
   Forge das Projekt nicht an und sagt das im Grund.
@@ -43,6 +54,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
@@ -66,24 +78,59 @@ OHNE_AENDERUNG = "ohne_aenderung"
 GESCHEITERT = "gescheitert"
 ABGEBROCHEN = "abgebrochen"
 ZURUECKGENOMMEN = "zurueckgenommen"
-NACHRICHT: tuple[str, ...] = (LAEUFT, ERLEDIGT, OHNE_AENDERUNG, GESCHEITERT, ABGEBROCHEN, ZURUECKGENOMMEN)
+# Zwei Endzustände aus „Forge für POCs (REQ-21)“: Der Agent fragt bzw. lehnt ab, statt zu bauen.
+RUECKFRAGE = "rueckfrage"
+ABGELEHNT = "abgelehnt"
+NACHRICHT: tuple[str, ...] = (
+    LAEUFT,
+    ERLEDIGT,
+    OHNE_AENDERUNG,
+    GESCHEITERT,
+    ABGEBROCHEN,
+    ZURUECKGENOMMEN,
+    RUECKFRAGE,
+    ABGELEHNT,
+)
 
 # Was der Server gerade für Forge tut (höchstens eines zur Zeit).
 ARBEIT_EINLESEN = "einlesen"
 ARBEIT_NACHRICHT = "nachricht"
 ARBEIT_ZURUECK = "zuruecknehmen"
 ARBEIT_AUFRAEUMEN = "aufraeumen"
+ARBEIT_ANLEGEN = "anlegen"  # „Neues POC“ (REQ-21)
 
 DATEI = "forge.json"
-# Das Aufgehobene je Projektordner (REQ-18): eigener Ordner neben ``forge/``, den „Lösen“ stehen lässt.
-BESTAND_ORDNER = "forge-bestand"
+# Das Aufgehobene (REQ-18) liegt seit REQ-21 im Projekt: ``<Projekt>/.forge/bestand.json``.
+FORGE_ORDNER = ".forge"
+AUSSCHLUSS_ZEILE = ".forge/"  # die eine Zeile in ``info/exclude`` des Repos
 BESTAND_DATEI = "bestand.json"
+# Altbestand bis ``6ee59e5``: ``<config_dir>/forge-bestand/<Kennung>/bestand.json`` - wird beim
+# Anheften ins Projekt übernommen und danach hier gelöscht (REQ-21, Kriterium 10).
+BESTAND_ORDNER = "forge-bestand"
+# POC-Regeln (REQ-21, Kriterium 1): der geänderte Text, eine Datei im Konfigurationsordner.
+POC_REGELN_DATEI = "forge-poc-regeln.md"
+POC_REGELN_MAX = 4000  # Zeichen (G8)
+POC_BETREFF = "forge: new POC"
+SCHEMA_DATEI = "CLAUDE.md"  # = agent.forge.SCHEMA_DATEI (hier ohne Agent-Import)
+FRAGEN_MAX = 3  # Fragen je Fragerunde (G8)
+FRAGE_MAX = 200  # Zeichen je Frage
+GRUND_MAX = 300  # Zeichen des Grunds einer Ablehnung
+POC_DATEIEN_MAX = 10_000  # so weit zählt die Rückfrage „POC einrichten?“ (Kriterium 6a)
+OHNE_INHALT: frozenset[str] = frozenset({".DS_Store"})  # zählt nicht als Inhalt eines Ordners (G9)
+QUELLE_AGENT = "agent"  # Kennzeichen eines Startbefehls: vom Agenten genannt, vom Moderator übernommen
+ANTWORT_ZEILEN = 2000  # so viele Zeilen der Antwort hält ein Lauf für die Auswertung der Blöcke
 BESTAND_FELDER: tuple[str, ...] = ("kann", "aufbau", "anforderungen")
 BESTANDSBILD_MAX = 4000  # Zeichen, die drei Texte zusammen (Kriterium 6)
 GEAENDERT_MAX = 20  # Zeilen „Seit dem Einlesen geändert“ (Kriterium 9)
 GEAENDERT_DATEIEN = 10  # Dateinamen je Zeile; darüber nur die Zahl
 MAX_BILDER = 5  # REQ-17, Kriterium 20
 PLAY_ZEILEN = 2000
+VORSCHLAG_MAX = 500  # Zeichen der Befehlszeile eines Vorschlags des Agenten (REQ-21, Kriterium 12b-1)
+# Zeichen, die man nicht sieht oder die die Anzeige verändern: Steuerzeichen (Cc - auch Tab, NUL, ESC),
+# Zeilen- und Absatztrenner (Zl, Zp), Formatzeichen (Cf - ohne Breite, Umkehr der Schreibrichtung).
+UNSICHTBAR: frozenset[str] = frozenset({"Cc", "Zl", "Zp", "Cf"})
+KARTE_ZEILEN = 5  # so viele Ausgabezeilen eines Startbefehls zeigt die Souffleur-Karte (REQ-21, Kriterium 12c)
+KARTE_ZEILE_MAX = 200  # Zeichen je Zeile dort
 _MAX_VERLAUF = 2000  # Zeilen je Lauf im Speicher
 BETREFF_MAX = 60
 
@@ -112,12 +159,28 @@ _ARTEN = (
 _ATTRAPPE_ENV = "AUDIOSCRIBE_FORGE_AGENT"
 
 _ADRESSE_RE = re.compile(r"^http://127\.0\.0\.1:\d{1,5}(/\S*)?$")
+_POC_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,60}")  # G6
 _PLAY_OHNE = frozenset({"UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"})
 _GIT_OHNE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 
 
 class ForgeFehler(Exception):  # noqa: N818 - deutsche Benennung: Fehler statt Error
     """Eine Aktion wird mit Grund abgelehnt; geändert wurde nichts."""
+
+
+class PocEinrichten(ForgeFehler):
+    """Der Ordner ist kein Git-Repo und liegt in keinem: Forge fragt einmal nach, ob es hier ein POC
+    einrichten soll (REQ-21, Kriterium 6a). Geschrieben wurde nichts. ``auskunft``: ``pfad``,
+    ``leer``, ``dateien`` (gezählt bis 10.000) und ``mehr`` (es sind mehr als 10.000)."""
+
+    def __init__(self, text: str, auskunft: dict) -> None:
+        super().__init__(text)
+        self.auskunft = auskunft
+
+
+class StartGeaendert(ForgeFehler):
+    """„Starten“ aus der Souffleur-Karte mit einer Befehlszeile, die nicht (mehr) die angebotene
+    ist: Gestartet wird nur, was gezeigt wurde (REQ-21, Kriterium 12b)."""
 
 
 class GitFehler(Exception):  # noqa: N818 - deutsche Benennung: Fehler statt Error
@@ -130,12 +193,13 @@ def _jetzt() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def _atomar(pfad: Path, text: str) -> None:
-    """Atomar schreiben über eine Zwischendatei im selben Ordner (Muster ``souffleur/auswertung._atomar``)."""
+def _atomar(pfad: Path, text: str | bytes) -> None:
+    """Atomar schreiben über eine Zwischendatei im selben Ordner (Muster ``souffleur/auswertung._atomar``).
+    Bytes gehen unverändert auf die Platte (Übernahme von Altbestand)."""
     fd, tmp = tempfile.mkstemp(dir=pfad.parent, prefix=f".{pfad.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(text if isinstance(text, bytes) else text.encode("utf-8"))
         os.replace(tmp, pfad)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -266,13 +330,165 @@ def pruefe_startbefehle(befehle: object) -> list[dict]:
         befehl = str((b or {}).get("befehl") or "").strip() if isinstance(b, dict) else ""
         if not befehl or "\n" in befehl:
             raise ForgeFehler(tr("Ein Startbefehl ist leer oder mehrzeilig."))
+        if "\x00" in befehl:
+            raise ForgeFehler(tr("Ein Startbefehl enthält ein NUL-Zeichen – das lässt sich nicht starten."))
         adresse = str(b.get("adresse") or "").strip()
         if adresse and not _ADRESSE_RE.match(adresse):
             raise ForgeFehler(
                 tr("Adresse „{adresse}“ passt nicht – erwartet wird http://127.0.0.1:<Port>.", adresse=adresse)
             )
-        sauber.append({"befehl": befehl, "fundstelle": str(b.get("fundstelle") or "").strip(), "adresse": adresse})
+        eintrag = {"befehl": befehl, "fundstelle": str(b.get("fundstelle") or "").strip(), "adresse": adresse}
+        if b.get("quelle") == QUELLE_AGENT:
+            eintrag["quelle"] = QUELLE_AGENT  # „vom Agenten genannt“ bleibt am Befehl (REQ-21, Kriterium 12)
+        sauber.append(eintrag)
     return sauber
+
+
+# --- POC-Regeln und die Blöcke in der Antwort des Agenten (REQ-21) --------------------------------
+
+
+def dateisystem_wurzel(pfad: Path) -> Path:
+    """Die Wurzel des Dateisystems zu einem Pfad (``/`` bzw. das Laufwerk)."""
+    return Path(pfad.anchor)
+
+
+def _derselbe_ordner(a: Path, b: Path) -> bool:
+    """Über das Dateisystem verglichen, nicht über den Text des Pfads (G10): Auf einem Dateisystem,
+    das Groß- und Kleinschreibung nicht unterscheidet, ist ``…/HEIM`` derselbe Ordner wie ``…/heim``."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def poc_auskunft(pfad: Path) -> dict:
+    """Was die Rückfrage „POC einrichten?“ nennt: Pfad, ob der Ordner leer ist (``.DS_Store`` zählt
+    nicht als Inhalt) und die Zahl der Dateien, die im Ordner liegen (ohne ``.DS_Store``; G10) -
+    gezählt bis 10.000, ohne Symlinks zu folgen (eine Verknüpfung zählt als eine Datei). Liest nur."""
+    try:
+        leer = not any(e.name not in OHNE_INHALT for e in os.scandir(pfad))
+    except OSError:
+        leer = False
+    dateien, mehr = 0, False
+    if not leer:
+        for _ordner, unterordner, namen in os.walk(pfad, followlinks=False):
+            dateien += sum(1 for n in namen if n not in OHNE_INHALT)  # ``.DS_Store`` zählt nicht mit (G10)
+            dateien += sum(1 for u in unterordner if os.path.islink(os.path.join(_ordner, u)))
+            if dateien > POC_DATEIEN_MAX:
+                dateien, mehr = POC_DATEIEN_MAX, True
+                break
+    return {"pfad": str(pfad), "leer": leer, "dateien": dateien, "mehr": mehr}
+
+
+def poc_regeln_standard() -> str:
+    """Der Standardtext der POC-Regeln (REQ-21, G1) in der Sprache der Oberfläche."""
+    return tr(
+        "Dieses Projekt ist ein POC. Es dient dazu, eine Machbarkeit schnell einzuordnen oder Zahlen für "
+        "einen Bericht herauszuholen. Es wird nicht weiterverwendet; es zählen die Erkenntnisse.\n\n"
+        "- Nimm den kürzesten Weg zu einem lauffähigen Ergebnis. Kein Gerüst auf Vorrat.\n"
+        "- Schreibe keine Unit-Tests und keine Oberflächentests, außer der Moderator verlangt in seiner "
+        "Nachricht ausdrücklich einen.\n"
+        "- Fachlichkeit und Technik müssen stimmen: Zahlen und Auswertungen sind richtig gerechnet. Lieber "
+        "weniger Umfang als ein falsches Ergebnis.\n"
+        "- Fehlt eine Angabe, triff eine vernünftige Annahme, baue und nenne jede Annahme in deiner Antwort "
+        "in einer eigenen Zeile, die mit „Annahme:“ beginnt.\n"
+        "- Nenne am Ende, wie das Gebaute gestartet wird."
+    )
+
+
+def einzeilig(text: object) -> str:
+    """Jede Folge von Leerraum - auch ein Zeilenumbruch - wird ein Leerzeichen."""
+    return " ".join(str(text).split())
+
+
+def _gekuerzt(text: str, grenze: int) -> str:
+    return text if len(text) <= grenze else text[: grenze - 1] + "…"
+
+
+def _letzter_block(name: str, antwort: str) -> object:
+    """Der letzte Block ``name`` einer Antwort als JSON-Wert; ``None``, wenn es keinen lesbaren gibt."""
+    funde = re.findall(r"```" + re.escape(name) + r"[ \t]*\r?\n(.*?)```", antwort or "", re.S)
+    if not funde:
+        return None
+    try:
+        return json.loads(funde[-1])
+    except ValueError:
+        return None
+
+
+def ohne_bloecke(antwort: str, namen: Sequence[str]) -> str:
+    """Die Antwort für die **Anzeige**: ohne den jeweils letzten Block der genannten Namen - das sind
+    die ausgewerteten; ihr Inhalt steht als Vorschlag, Fragenliste oder Grund daneben. Ein nicht
+    ausgewerteter Block bleibt Text. Gespeichert und weitergegeben wird die Antwort unverändert."""
+    text = antwort or ""
+    for name in namen:
+        funde = list(re.finditer(r"```" + re.escape(name) + r"[ \t]*\r?\n.*?```[ \t]*\n?", text, re.S))
+        if funde:
+            text = text[: funde[-1].start()] + text[funde[-1].end() :]
+    return text.strip()
+
+
+def fragen_block(antwort: str) -> list[str]:
+    """Die Fragen aus dem letzten Block ``forge-fragen``: höchstens die ersten drei, je einzeilig
+    und höchstens 200 Zeichen. Leer, wenn es keinen lesbaren Block mit einer Frage gibt."""
+    roh = _letzter_block("forge-fragen", antwort)
+    if not isinstance(roh, list):
+        return []
+    fragen = [einzeilig(f) for f in roh if isinstance(f, str)]
+    return [_gekuerzt(f, FRAGE_MAX) for f in fragen if f][:FRAGEN_MAX]
+
+
+def ablehnung_block(antwort: str) -> str | None:
+    """Der Grund aus dem letzten Block ``forge-ablehnung``: einzeilig, höchstens 300 Zeichen.
+    ``None``, wenn es keinen lesbaren Block mit einem Grund gibt."""
+    roh = _letzter_block("forge-ablehnung", antwort)
+    grund = roh.get("grund") if isinstance(roh, dict) else None
+    if not isinstance(grund, str) or not einzeilig(grund):
+        return None
+    return _gekuerzt(einzeilig(grund), GRUND_MAX)
+
+
+def start_block(antwort: str) -> dict | None:
+    """Der Startbefehl aus dem letzten Block ``forge-start``, geprüft wie jeder Startbefehl
+    (``pruefe_startbefehle``): ``{"befehl", "adresse"}``. ``None`` - ohne Fehler -, wenn es keinen
+    lesbaren Block gibt oder der Befehl leer, mehrzeilig oder die Adresse ungültig ist.
+
+    **Nur eine lesbare Zeile wird angeboten** (Kriterium 12b-1): Der Vorschlag wird ebenso verworfen,
+    wenn die Befehlszeile länger als 500 Zeichen ist oder ein Zeichen enthält, das man nicht sieht
+    oder das die Anzeige verändert (``UNSICHTBAR``), und wenn der Port der Adresse nicht zwischen 1
+    und 65535 liegt. Für von Hand eingetragene Startbefehle gilt das nicht."""
+    roh = _letzter_block("forge-start", antwort)
+    if not isinstance(roh, dict):
+        return None
+    befehl, adresse = roh.get("befehl"), roh.get("adresse", "")
+    if not isinstance(befehl, str) or not isinstance(adresse, str | None):
+        return None
+    befehl = befehl.strip(" ")
+    if len(befehl) > VORSCHLAG_MAX or any(unicodedata.category(z) in UNSICHTBAR for z in befehl):
+        return None
+    try:
+        (sauber,) = pruefe_startbefehle([{"befehl": befehl, "adresse": adresse or ""}])
+    except ForgeFehler:
+        return None
+    if sauber["adresse"]:
+        port = re.match(r"^http://127\.0\.0\.1:(\d{1,5})", sauber["adresse"])
+        if port is None or not 1 <= int(port.group(1)) <= 65535:
+            return None
+    return {"befehl": sauber["befehl"], "adresse": sauber["adresse"]}
+
+
+def werte_klaerung(antwort: str, *, fragen_erlaubt: bool, ablehnen_erlaubt: bool) -> tuple[str, list[str], str | None]:
+    """Endzustand einer Nachricht, deren Lauf **keine Datei geändert** hat: (Zustand, Fragen, Grund).
+
+    Enthält die Antwort beide Blöcke, gilt die Ablehnung. Ein Block, der in diesem Lauf nicht
+    erlaubt war, wird nicht ausgewertet: Die Nachricht endet dann ``ohne_aenderung``."""
+    grund = ablehnung_block(antwort)
+    if grund is not None:
+        return (ABGELEHNT, [], grund) if ablehnen_erlaubt else (OHNE_AENDERUNG, [], None)
+    fragen = fragen_block(antwort)
+    if fragen and fragen_erlaubt:
+        return RUECKFRAGE, fragen, None
+    return OHNE_AENDERUNG, [], None
 
 
 # Lokale Git-Konfiguration, die Programme einträgt, die Git von sich aus startet (REQ-17,
@@ -432,6 +648,7 @@ class Forge:
         self._bestand_commit: str | None = None  # der Commit, für den das Bestandsbild gilt
         self._aus_aufgehobenem = False  # dieses Anheften kam ohne Agentenlauf zustande
         self._loesen_verlangt = False  # „Lösen“ während des Einlesens
+        self._ablage_fuer: str | None = None  # für diesen Projektordner steht ``.forge/`` in der Ausschlussliste
         self._zaehler = zaehler
         self._argv = argv_builder
         self._live_sitzung = live_sitzung or (lambda: None)
@@ -453,7 +670,7 @@ class Forge:
         self.git_aufrufe: deque[list[str]] = deque(maxlen=1000)  # Mitschnitt für Tests
         # Play
         self._play_proc: subprocess.Popen[str] | None = None
-        self._play: dict = {"befehl": "", "adresse": "", "exit_code": None, "gestartet": None}
+        self._play: dict = {"befehl": "", "adresse": "", "exit_code": None, "gestartet": None, "seit": None}
         self._play_log: deque[str] = deque(maxlen=PLAY_ZEILEN)
         self._play_dropped = 0
         self._laden(starten)
@@ -488,6 +705,7 @@ class Forge:
         self._geaendert = []
         self._bestand_commit = None
         self._aus_aufgehobenem = False
+        self._ablage_fuer = None
         self._melde_bestand()
         self._info.clear()
         self._einlesen = {"zeilen": [], "verbrauch": None}
@@ -505,6 +723,16 @@ class Forge:
         if stand is None:
             return
         self._stand = stand
+        if starten and stand.zustand != EINLESEN:
+            # Ein Anheften von vor REQ-21: Ausschlusszeile und Altbestand nachziehen. Geht das gerade
+            # nicht (Ordner fehlt), versucht es das nächste Schreiben des Aufgehobenen noch einmal.
+            try:
+                self._pruefe_ablage(stand.projekt)
+            except ForgeFehler as exc:
+                self._meldung = str(exc)  # nichts gelesen, nichts geschrieben - der Status nennt den Grund
+            else:
+                with contextlib.suppress(ForgeFehler):
+                    self._richte_ablage_ein(Path(stand.projekt))
         aufgehoben = self._lies_bestand(stand.projekt)
         if aufgehoben is not None:
             self._geaendert, self._bestand_commit = aufgehoben["geaendert"], aufgehoben["commit"]
@@ -532,20 +760,121 @@ class Forge:
 
     # --- Bestandsbild und Aufgehobenes (REQ-18) -----------------------------------------------
 
-    def _bestand_ordner(self, projekt: str | Path) -> Path:
+    def _forge_ordner(self, projekt: str | Path) -> Path:
+        """``<Projekt>/.forge`` - dort liegt, was Forge über das Projekt aufhebt (REQ-21, Kriterium 8)."""
+        return Path(projekt) / FORGE_ORDNER
+
+    def _pruefe_ablage(self, projekt: str | Path) -> None:
+        """Forge liest und schreibt ``.forge/bestand.json`` nur im Projekt selbst (REQ-17, Kriterium
+        18): ``<Projekt>/.forge`` muss ein echtes Verzeichnis sein (kein Symlink, keine Datei) oder
+        fehlen, ``bestand.json`` darin eine gewöhnliche Datei (kein Symlink) oder fehlen. Sonst
+        ``ForgeFehler`` mit Grund - ein Symlink führte aus dem Projekt hinaus."""
+        ordner = self._forge_ordner(projekt)
+        try:
+            if os.path.lexists(ordner) and (ordner.is_symlink() or not ordner.is_dir()):
+                raise ForgeFehler(
+                    tr(
+                        "„.forge“ im Projekt ist kein gewöhnlicher Ordner (Symlink oder Datei) – dort legt "
+                        "Forge nichts ab: {pfad}",
+                        pfad=ordner,
+                    )
+                )
+            datei = ordner / BESTAND_DATEI
+            if os.path.lexists(datei) and (datei.is_symlink() or not datei.is_file()):
+                raise ForgeFehler(
+                    tr(
+                        "„.forge/bestand.json“ im Projekt ist keine gewöhnliche Datei (Symlink oder Ordner) – "
+                        "Forge liest und schreibt sie nicht: {pfad}",
+                        pfad=datei,
+                    )
+                )
+        except OSError as exc:
+            raise ForgeFehler(tr("„.forge“ im Projekt ließ sich nicht prüfen: {fehler}", fehler=exc)) from exc
+
+    def _alt_ordner(self, projekt: str | Path) -> Path:
+        """Altbestand bis ``6ee59e5``: der Ordner der Kennung im Konfigurationsordner."""
         return self.bestand_basis / projekt_kennung(projekt)
 
-    def _lies_bestand(self, projekt: str | Path) -> dict | None:
-        """Das Aufgehobene zu einem Projektordner - ``None``, wenn es keines gibt oder es nicht
-        lesbar ist. Geprüft wie ein frisches Einlesen."""
+    def ausschluss_datei(self, projekt: Path) -> Path:
+        """Die lokale Ausschlussliste des Repos. Git nennt den Ort selbst: Ist ``.git`` eine Datei
+        (Worktree, Submodul), liegt ``info/exclude`` nicht unter ``<Projekt>/.git/``."""
+        roh = self.git(projekt, "rev-parse", "--git-path", "info/exclude").strip()
+        if not roh:
+            raise GitFehler(["git", "rev-parse", "--git-path", "info/exclude"], "")
+        pfad = Path(roh)
+        return pfad if pfad.is_absolute() else Path(projekt) / pfad
+
+    def _trage_ausschluss_ein(self, projekt: Path, *, eigenes_poc: bool = False) -> None:
+        """``.forge/`` einmal in die lokale Ausschlussliste eintragen (REQ-21, Kriterium 9): Die
+        Zeile wird nur angehängt, wenn sie fehlt; sonst ändert sich an der Datei nichts. Die
+        ``.gitignore`` des Projekts bleibt unberührt. ``ForgeFehler`` mit Grund, wenn es nicht geht.
+
+        ``eigenes_poc``: ein POC, das Forge selbst einrichtet (Kriterien 5 und 6a) - dort kommt
+        zusätzlich ``.DS_Store`` in die Liste (G10), gleich ob die Datei schon da ist: Sie ist nie im
+        ersten Commit, und der Finder macht den Stand später nicht unsauber. Beim gewöhnlichen
+        Anheften eines vorhandenen Repos wird diese Zeile nicht gesetzt."""
+        zeilen = [AUSSCHLUSS_ZEILE, *(sorted(OHNE_INHALT) if eigenes_poc else ())]
         try:
-            daten = json.loads((self._bestand_ordner(projekt) / BESTAND_DATEI).read_text(encoding="utf-8"))
+            datei = self.ausschluss_datei(projekt)
+            inhalt = datei.read_bytes() if datei.is_file() else b""
+            vorhanden = {z.strip() for z in inhalt.splitlines()}
+            fehlend = [z.encode("utf-8") for z in zeilen if z.encode("utf-8") not in vorhanden]
+            if not fehlend:
+                return
+            datei.parent.mkdir(parents=True, exist_ok=True)
+            with datei.open("ab") as fh:
+                fh.write((b"" if not inhalt or inhalt.endswith(b"\n") else b"\n") + b"\n".join(fehlend) + b"\n")
+        except (GitFehler, OSError) as exc:
+            raise ForgeFehler(
+                tr("Die Ausschlussliste des Git-Repos ließ sich nicht um „.forge/“ ergänzen: {fehler}", fehler=exc)
+            ) from exc
+
+    def _richte_ablage_ein(self, projekt: Path) -> None:
+        """Vor dem ersten Lesen oder Schreiben des Aufgehobenen: die Ausschlusszeile eintragen und
+        Altbestand übernehmen (REQ-21, Kriterium 10). Liegt im Projekt noch kein
+        ``.forge/bestand.json``, geht der Inhalt des Altbestands unverändert dorthin; danach - und
+        ebenso, wenn beides vorliegt - wird der Ordner der Kennung im Konfigurationsordner gelöscht.
+        Führt ``.forge`` über einen Symlink aus dem Projekt hinaus, wird nichts angefasst (``ForgeFehler``)."""
+        self._pruefe_ablage(projekt)
+        self._trage_ausschluss_ein(projekt)
+        alt = self._alt_ordner(str(projekt))
+        if alt.is_dir():
+            ziel = self._forge_ordner(projekt) / BESTAND_DATEI
+            quelle = alt / BESTAND_DATEI
+            if quelle.is_file() and not ziel.exists():
+                try:
+                    ziel.parent.mkdir(exist_ok=True)
+                    _atomar(ziel, quelle.read_bytes())
+                except OSError as exc:
+                    # Der Altbestand bleibt liegen, bis er übernommen ist.
+                    raise ForgeFehler(
+                        tr("Das Aufgehobene ließ sich nicht ins Projekt übernehmen: {fehler}", fehler=exc)
+                    ) from exc
+            shutil.rmtree(alt, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                self.bestand_basis.rmdir()  # nur, wenn kein anderer Altbestand mehr darin liegt
+        self._ablage_fuer = str(projekt)
+
+    def _lies_bestand(self, projekt: str | Path) -> dict | None:
+        """Das Aufgehobene zu einem Projektordner (``<Projekt>/.forge/bestand.json``) - ``None``,
+        wenn es keines gibt oder es nicht lesbar ist. Eine leere Zusammenfassung ist lesbar: Ein
+        neues POC hat keine (REQ-21, Kriterium 6). Über einen Symlink wird nie gelesen."""
+        try:
+            self._pruefe_ablage(projekt)
+        except ForgeFehler:
+            return None
+        try:
+            daten = json.loads((self._forge_ordner(projekt) / BESTAND_DATEI).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        geprueft = pruefe_einlesen(daten)
-        if geprueft is None or daten.get("projekt") != str(projekt):
+        if not isinstance(daten, dict) or daten.get("projekt") != str(projekt):
             return None
-        zusammenfassung, _befehle, bild, gekuerzt = geprueft
+        bestand = pruefe_bestandsbild(daten.get("bestandsbild"))
+        zusammenfassung = daten.get("zusammenfassung")
+        if bestand is None or not isinstance(zusammenfassung, str):
+            return None
+        bild, gekuerzt = bestand
+        zusammenfassung = zusammenfassung.strip()
         try:
             befehle = pruefe_startbefehle(daten.get("startbefehle"))  # behält die eingetragenen Adressen
         except ForgeFehler:
@@ -563,12 +892,22 @@ class Forge:
             else [],
         }
 
-    def _schreibe_bestand(self) -> None:
-        """Das Aufgehobene zum angehefteten Projekt schreiben (atomar). Aufrufer hält den Lock.
-        Scheitert das Schreiben, bleibt Forge arbeitsfähig - das nächste Anheften liest dann neu ein."""
+    def _schreibe_bestand(self, *, streng: bool = False) -> None:
+        """Das Aufgehobene zum angehefteten Projekt schreiben (atomar), nach ``<Projekt>/.forge/``.
+        Aufrufer hält den Lock. Scheitert das Schreiben, bleibt Forge arbeitsfähig - das nächste
+        Anheften liest dann neu ein; mit ``streng`` wirft es stattdessen (``OSError``, ``ForgeFehler``).
+        Geschrieben wird nur, wenn ``.forge/`` in der Ausschlussliste steht: Sonst wäre der Stand
+        des Projekts danach nicht mehr sauber."""
         stand = self._stand
         if stand is None or stand.zustand == EINLESEN or not stand.bestandsbild:
             return
+        if self._ablage_fuer != stand.projekt:
+            try:
+                self._richte_ablage_ein(Path(stand.projekt))
+            except ForgeFehler:
+                if streng:
+                    raise
+                return
         daten = {
             "projekt": stand.projekt,
             "zusammenfassung": stand.zusammenfassung,
@@ -578,10 +917,20 @@ class Forge:
             "commit": self._bestand_commit,
             "geaendert": list(self._geaendert),
         }
-        with contextlib.suppress(OSError):
-            ordner = self._bestand_ordner(stand.projekt)
-            ordner.mkdir(parents=True, exist_ok=True)
+        try:
+            ordner = self._forge_ordner(stand.projekt)
+            # Unmittelbar vor jedem Schreiben - auch der Zwischendatei: nie über einen Symlink hinaus.
+            self._pruefe_ablage(stand.projekt)
+            ordner.mkdir(exist_ok=True)
+            self._pruefe_ablage(stand.projekt)
             _atomar(ordner / BESTAND_DATEI, json.dumps(daten, ensure_ascii=False, indent=2) + "\n")
+        except ForgeFehler as exc:
+            if streng:
+                raise
+            self._meldung = str(exc)  # der Status nennt den Grund; geschrieben wurde nichts
+        except OSError:
+            if streng:
+                raise
 
     def _bestand_text(self) -> str:
         """Aufrufer hält den Lock."""
@@ -629,7 +978,10 @@ class Forge:
     def kurzstand(self) -> dict:
         """Das Wenige, das die Zeile im Souffleur von Forge braucht - ohne Standbilder und Verlauf."""
         with self._lock:
+            # REQ-21, Kriterium 18: die Werkzeugschritte des laufenden Einlesens - Zahl und letzter.
             return {
+                "einlesen_schritte": int(self._einlesen.get("schritte") or 0),
+                "einlesen_schritt": self._einlesen.get("schritt"),
                 "angeheftet": self._stand is not None,
                 "zustand": self._stand.zustand if self._stand is not None else None,
                 "arbeit": self._arbeit,
@@ -644,6 +996,16 @@ class Forge:
             stand = self._stand
             eintrag = next((n for n in stand.nachrichten if n["id"] == nachricht_id), None) if stand else None
             return self._nachricht_status(eintrag) if eintrag is not None else None
+
+    def nachricht_nach(self, nachricht_id: str) -> str | None:
+        """Die Kennung der ersten Nachricht, die nach der genannten gesendet wurde - ``None``, wenn
+        es keine gibt (oder die genannte nicht mehr)."""
+        with self._lock:
+            kennungen = [n["id"] for n in self._stand.nachrichten] if self._stand is not None else []
+        if nachricht_id not in kennungen:
+            return None
+        stelle = kennungen.index(nachricht_id)
+        return kennungen[stelle + 1] if stelle + 1 < len(kennungen) else None
 
     def marken(self) -> list[dict]:
         """Standbilder der laufenden Live-Sitzung (``name``, ``t``), älteste zuerst."""
@@ -948,22 +1310,139 @@ class Forge:
 
     # --- Anheften ---------------------------------------------------------------------------
 
-    def anheften(self, projekt_raw: str, wiki_raw: str | None = None) -> None:
+    @staticmethod
+    def _pruefe_wiki(wiki_raw: str | None) -> Path | None:
+        if not wiki_raw or not wiki_raw.strip():
+            return None
+        wiki = Path(wiki_raw.strip()).expanduser()
+        if not wiki.is_absolute() or not wiki.is_dir():
+            raise ForgeFehler(tr("Der Wiki-Ordner ist kein Ordner: {pfad}", pfad=wiki))
+        return wiki.resolve()
+
+    def _pruefe_poc_ordner(self, pfad: Path) -> None:
+        """Für einen Ordner, der kein Git-Repo ist: ablehnen ohne Rückfrage, mit Grund - der
+        Benutzerordner selbst, die Wurzel des Dateisystems, ein Ordner innerhalb eines Git-Repos
+        (auch dessen ``.git``), ein Ordner mit einem ``.git``, das kein Repo ist."""
+        if _derselbe_ordner(pfad, dateisystem_wurzel(pfad)):
+            raise ForgeFehler(tr("Die Wurzel des Dateisystems wird kein POC: {pfad}", pfad=pfad))
+        try:
+            heim = Path.home()
+        except (RuntimeError, OSError):
+            heim = None
+        if heim is not None and _derselbe_ordner(pfad, heim):
+            raise ForgeFehler(tr("Der Benutzerordner selbst wird kein POC: {pfad}", pfad=pfad))
+        try:
+            repo = self.git(pfad, "rev-parse", "--git-dir").strip()
+        except GitFehler:
+            repo = ""
+        if repo:
+            raise ForgeFehler(tr("Der Ordner liegt in einem Git-Repo, ist aber nicht dessen Wurzel: {pfad}", pfad=pfad))
+        if os.path.lexists(pfad / ".git"):
+            raise ForgeFehler(
+                tr(
+                    "Im Ordner liegt ein „.git“, das Git nicht als Repo erkennt – das fasst Forge nicht an: {pfad}",
+                    pfad=pfad,
+                )
+            )
+
+    def _richte_poc_ein(self, pfad: Path, auskunft: dict) -> bool:
+        """Kriterium 6a, nach dem Ja des Moderators: im vorhandenen Ordner Git einrichten, ``.forge/``
+        ausschließen, die ``CLAUDE.md`` mit den POC-Regeln schreiben (nur wenn keine da ist) und
+        genau einen Commit ``forge: new POC`` anlegen - ohne Agent, ohne KI-Aufruf.
+
+        Leerer Ordner: wie ein neues POC - der Commit enthält nur die ``CLAUDE.md``, das Projekt ist
+        danach ``bestaetigt`` angeheftet (liefert ``True``). Ordner mit Inhalt: Der Commit nimmt alles
+        Vorhandene auf; angeheftet wird danach auf dem gewöhnlichen Weg (liefert ``False``).
+
+        Scheitert ein Schritt, verschwindet wieder, was dieser Aufruf angelegt hat - ``.git``,
+        ``.forge/``, eine von ihm geschriebene ``CLAUDE.md`` - und sonst nichts. Aufrufer hält die Arbeit."""
+        leer = bool(auskunft["leer"])
+        schema = pfad / SCHEMA_DATEI
+        forge_da = os.path.lexists(self._forge_ordner(pfad))
+        schema_geschrieben = False
+        regeln = self.poc_regeln()["text"]
+        try:
+            self._pruefe_ablage(pfad)  # Nachtrag 1, N1: nie über einen Symlink ``.forge`` hinaus
+            self.git(pfad, "init")
+            # Eine Vorlage des Rechners (init.templateDir) kann Konfiguration mitbringen.
+            self._pruefe_git_konfiguration(pfad)
+            self._trage_ausschluss_ein(pfad, eigenes_poc=True)  # vor jedem ``add``: auch ``.DS_Store`` (G10)
+            if not os.path.lexists(schema):
+                schema.write_text(regeln if regeln.endswith("\n") else regeln + "\n", encoding="utf-8")
+                schema_geschrieben = True
+            if leer:
+                self.git(pfad, "add", "--", SCHEMA_DATEI)
+            else:
+                self.git(pfad, "add", "-A")
+            self.git(pfad, "commit", "--no-verify", "-m", POC_BETREFF)
+            if self.git(pfad, "status", "--porcelain").strip():
+                raise ForgeFehler(tr("Nach dem Einrichten ist der Stand des Ordners nicht sauber."))
+            if not leer:
+                return False
+            kopf = self.git(pfad, "rev-parse", "HEAD").strip()
+            stand = Stand(
+                projekt=str(pfad),
+                zustand=BESTAETIGT,
+                bestandsbild={"kann": tr("neu angelegt"), "aufbau": "", "anforderungen": ""},
+            )
+            with self._lock:
+                self._stand = stand
+                self._meldung = None
+                self._einlesen = {"zeilen": [], "verbrauch": None}
+                self._geaendert = []
+                self._bestand_commit = kopf
+                self._aus_aufgehobenem = False
+                self._ablage_fuer = str(pfad)
+                self._schreibe_bestand(streng=True)
+                self._speichern()
+                self._melde_bestand()
+            return True
+        except (GitFehler, OSError, ForgeFehler) as exc:
+            with self._lock:
+                if self._stand is not None and self._stand.projekt == str(pfad):
+                    self._vergiss_speicher()
+            # Nur was dieser Aufruf angelegt hat - nie den Ordner, nie vorhandene Dateien.
+            shutil.rmtree(pfad / ".git", ignore_errors=True)
+            if not forge_da and not self._forge_ordner(pfad).is_symlink():
+                shutil.rmtree(self._forge_ordner(pfad), ignore_errors=True)
+            if schema_geschrieben:
+                with contextlib.suppress(OSError):
+                    schema.unlink()
+            if isinstance(exc, ForgeFehler):
+                raise
+            raise ForgeFehler(
+                tr("Das POC ließ sich hier nicht einrichten: {fehler}", fehler=" ".join(str(exc).split())[:300])
+            ) from exc
+
+    def anheften(self, projekt_raw: str, wiki_raw: str | None = None, *, einrichten: bool = False) -> None:
         """Ordner prüfen (Git, sauber) und das Einlesen starten. Lehnt mit Grund ab, ohne etwas
-        zu schreiben."""
+        zu schreiben.
+
+        Ist der Ordner kein Git-Repo und liegt in keinem, fragt Forge nach (``PocEinrichten`` mit
+        der Auskunft) und schreibt nichts; mit ``einrichten=True`` - dem Ja des Moderators - richtet
+        es dort ein POC ein (Kriterium 6a): leerer Ordner sofort ``bestaetigt``, Ordner mit Inhalt
+        nach dem ersten Commit das gewöhnliche Anheften mit Einlesen."""
         with self._lock:
             if self._stand is not None:
                 raise ForgeFehler(tr("Es ist schon ein Projekt angeheftet – erst lösen."))
             self._belege(ARBEIT_EINLESEN)
         try:
-            projekt = self._pruefe_ordner(projekt_raw)
-            wiki = None
-            if wiki_raw and wiki_raw.strip():
-                wiki = Path(wiki_raw.strip()).expanduser()
-                if not wiki.is_absolute() or not wiki.is_dir():
-                    raise ForgeFehler(tr("Der Wiki-Ordner ist kein Ordner: {pfad}", pfad=wiki))
-                wiki = wiki.resolve()
+            try:
+                projekt = self._pruefe_ordner(projekt_raw)
+            except PocEinrichten as frage:
+                if not einrichten:
+                    raise
+                projekt = Path(frage.auskunft["pfad"])
+                self._pruefe_wiki(wiki_raw)  # vor dem Einrichten: ein abgelehnter Wiki-Ordner legt nichts an
+                if self._richte_poc_ein(projekt, frage.auskunft):
+                    self._frei()
+                    self._setze_bild_basis()  # Beginn des Gesprächs, wie bei „Neues POC“
+                    return
+                projekt = self._pruefe_ordner(str(projekt))  # jetzt ein Git-Repo: das gewöhnliche Anheften
+            wiki = self._pruefe_wiki(wiki_raw)
             stand = Stand(projekt=str(projekt), wiki=str(wiki) if wiki is not None else None)
+            # REQ-21, Kriterien 9 und 10: vor dem Einlesen die Ausschlusszeile, dann der Altbestand.
+            self._richte_ablage_ein(projekt)
             # Kriterium 8: Gibt es Aufgehobenes für genau diesen Commit, läuft kein Agent.
             aufgehoben = self._lies_bestand(str(projekt))
             if aufgehoben is not None and aufgehoben["commit"]:
@@ -998,6 +1477,142 @@ class Forge:
         if aufgehoben is None:
             self._starte(self._lauf_einlesen, "audioscribe-forge-einlesen")
 
+    # --- POC-Regeln und „Neues POC“ (REQ-21) ---------------------------------------------------
+
+    @property
+    def poc_regeln_datei(self) -> Path:
+        return self.basis.parent / POC_REGELN_DATEI
+
+    def poc_regeln(self) -> dict:
+        """Der geltende Text der POC-Regeln: der geänderte aus dem Konfigurationsordner, sonst der
+        Standardtext. Er gilt für alle Projekte."""
+        standard = poc_regeln_standard()
+        try:
+            text = self.poc_regeln_datei.read_text(encoding="utf-8")[:POC_REGELN_MAX]
+        except (OSError, ValueError):
+            text = ""
+        geaendert = bool(text.strip())
+        return {
+            "text": text if geaendert else standard,
+            "geaendert": geaendert,
+            "standard": standard,
+            "max": POC_REGELN_MAX,
+        }
+
+    def setze_poc_regeln(self, text: str) -> None:
+        """Einen geänderten Text speichern. Ein längerer als 4.000 Zeichen wird abgelehnt, ohne
+        dass etwas geschrieben wird; ebenso ein leerer (einen Schalter „ohne POC-Regeln“ gibt es nicht)."""
+        if len(text) > POC_REGELN_MAX:
+            raise ForgeFehler(
+                tr(
+                    "Die POC-Regeln sind zu lang: {n} Zeichen, höchstens {max}.",
+                    n=len(text),
+                    max=POC_REGELN_MAX,
+                )
+            )
+        if not text.strip():
+            raise ForgeFehler(
+                tr("Die POC-Regeln sind leer – „Auf Standard zurücksetzen“ holt den Standardtext zurück.")
+            )
+        try:
+            self.poc_regeln_datei.parent.mkdir(parents=True, exist_ok=True)
+            _atomar(self.poc_regeln_datei, text)
+        except OSError as exc:
+            raise ForgeFehler(tr("Die POC-Regeln ließen sich nicht speichern: {fehler}", fehler=exc)) from exc
+
+    def poc_regeln_zuruecksetzen(self) -> None:
+        """Auf den Standardtext zurück: Die Datei im Konfigurationsordner wird entfernt."""
+        try:
+            self.poc_regeln_datei.unlink(missing_ok=True)
+        except OSError as exc:
+            raise ForgeFehler(tr("Die POC-Regeln ließen sich nicht zurücksetzen: {fehler}", fehler=exc)) from exc
+
+    def pruefe_poc(self, ort_raw: str, name: str) -> Path:
+        """Ort und Name eines neuen POC prüfen, ohne etwas zu schreiben: liefert ``<Ort>/<Name>``,
+        sonst ``ForgeFehler`` mit Grund (REQ-21, Kriterium 4)."""
+        roh = (ort_raw or "").strip()
+        ort = Path(roh).expanduser()
+        if not roh or not ort.is_absolute() or not ort.is_dir():
+            raise ForgeFehler(tr("Der Ordner fehlt: {pfad}", pfad=ort_raw))
+        if not isinstance(name, str) or not _POC_NAME_RE.fullmatch(name):
+            raise ForgeFehler(
+                tr("Der Name passt nicht: erlaubt sind Buchstaben, Ziffern, „-“ und „_“, 1 bis 60 Zeichen.")
+            )
+        ort = ort.resolve()
+        ziel = ort / name
+        if os.path.lexists(ziel):
+            raise ForgeFehler(tr("Am Ort liegt schon etwas mit diesem Namen: {pfad}", pfad=ziel))
+        # Liegt der Ort in einem Git-Repo (Arbeitsordner oder dessen .git), nennt Git dessen Ordner.
+        try:
+            repo = self.git(ort, "rev-parse", "--git-dir").strip()
+        except GitFehler:
+            repo = ""
+        if repo:
+            raise ForgeFehler(
+                tr("Der Ort liegt in einem Git-Repo ({pfad}) – ein neues POC braucht einen Ort außerhalb.", pfad=ort)
+            )
+        return ziel
+
+    def neues_poc(self, ort_raw: str, name: str) -> None:
+        """Ein neues POC anlegen und sofort ``bestaetigt`` anheften (REQ-21, Kriterien 4 bis 6) -
+        ohne Agent, ohne KI-Aufruf: Ordner ``<Ort>/<Name>``, Git-Repo, Ausschlusszeile, ``CLAUDE.md``
+        mit dem geltenden Text der POC-Regeln, genau ein Commit ``forge: new POC`` (nur die
+        ``CLAUDE.md``), ``.forge/bestand.json``. Lehnt mit Grund ab, ohne etwas zu schreiben;
+        scheitert ein Schritt, wird der angelegte Ordner wieder entfernt - nur er."""
+        with self._lock:
+            if self._stand is not None:
+                raise ForgeFehler(tr("Es ist schon ein Projekt angeheftet – erst lösen."))
+            self._belege(ARBEIT_ANLEGEN)
+        angelegt: Path | None = None
+        try:
+            ziel = self.pruefe_poc(ort_raw, name)
+            regeln = self.poc_regeln()["text"]
+            try:
+                ziel.mkdir()
+                angelegt = ziel
+                self.git(ziel, "init")
+                # Eine Vorlage des Rechners (init.templateDir) kann Konfiguration mitbringen.
+                self._pruefe_git_konfiguration(ziel)
+                self._trage_ausschluss_ein(ziel, eigenes_poc=True)  # auch ``.DS_Store`` (G10)
+                (ziel / SCHEMA_DATEI).write_text(regeln if regeln.endswith("\n") else regeln + "\n", encoding="utf-8")
+                self.git(ziel, "add", "--", SCHEMA_DATEI)
+                self.git(ziel, "commit", "--no-verify", "-m", POC_BETREFF)
+                kopf = self.git(ziel, "rev-parse", "HEAD").strip()
+                stand = Stand(
+                    projekt=str(ziel),
+                    zustand=BESTAETIGT,
+                    bestandsbild={"kann": tr("neu angelegt"), "aufbau": "", "anforderungen": ""},
+                )
+                with self._lock:
+                    self._stand = stand
+                    self._meldung = None
+                    self._einlesen = {"zeilen": [], "verbrauch": None}
+                    self._geaendert = []
+                    self._bestand_commit = kopf
+                    self._aus_aufgehobenem = False
+                    self._ablage_fuer = str(ziel)
+                    self._schreibe_bestand(streng=True)
+                    self._speichern()
+                if self.git(ziel, "status", "--porcelain").strip():
+                    raise ForgeFehler(tr("Nach dem Anlegen ist der Stand des neuen POC nicht sauber."))
+            except (GitFehler, OSError, ForgeFehler) as exc:
+                with self._lock:
+                    if self._stand is not None and self._stand.projekt == str(ziel):
+                        self._vergiss_speicher()
+                if angelegt is not None:
+                    shutil.rmtree(angelegt, ignore_errors=True)
+                if isinstance(exc, ForgeFehler):
+                    raise
+                raise ForgeFehler(
+                    tr("Das neue POC ließ sich nicht anlegen: {fehler}", fehler=" ".join(str(exc).split())[:300])
+                ) from exc
+            with self._lock:
+                self._melde_bestand()
+        finally:
+            self._frei()
+        # Beginn des Gesprächs: Was jetzt schon an Standbildern da ist, ist nicht „neu“.
+        self._setze_bild_basis()
+
     def neu_einlesen(self) -> None:
         """Ein angeheftetes Projekt neu einlesen (Kriterium 8) - ersetzt Zusammenfassung,
         Startbefehle, Bestandsbild und das Aufgehobene. Solange Forge arbeitet, abgelehnt. Scheitert
@@ -1019,13 +1634,19 @@ class Forge:
         try:
             wurzel = self.git(pfad, "rev-parse", "--show-toplevel").strip()
         except GitFehler as exc:
-            raise ForgeFehler(tr("Der Ordner ist kein Git-Repo: {pfad}", pfad=pfad)) from exc
+            self._pruefe_poc_ordner(pfad)  # lehnt Benutzerordner, Wurzel und Ordner in einem Repo ab
+            # Kriterium 6a: kein Git-Repo und in keinem - nicht ablehnen, sondern einmal nachfragen.
+            raise PocEinrichten(
+                tr("Der Ordner ist kein Git-Repo: {pfad} – hier ein POC einrichten?", pfad=pfad), poc_auskunft(pfad)
+            ) from exc
         if not wurzel or Path(wurzel).resolve() != pfad:
             raise ForgeFehler(
                 tr("Der Ordner ist nicht die Wurzel eines Git-Repos (die liegt in {wurzel}).", wurzel=wurzel)
             )
         # Vor jedem Git-Aufruf, der Dateien anfasst: Filter und Ähnliches liefen sonst schon bei 'status'.
         self._pruefe_git_konfiguration(pfad)
+        # Nachtrag 1 zu WP-21: ``.forge`` darf nicht über einen Symlink aus dem Projekt hinausführen.
+        self._pruefe_ablage(pfad)
         try:
             self.git(pfad, "rev-parse", "--verify", "-q", "HEAD")
         except GitFehler as exc:
@@ -1138,13 +1759,45 @@ class Forge:
             # Beginn des Gesprächs: Was jetzt schon an Standbildern da ist, ist nicht „neu“.
             self._setze_bild_basis()
 
+    def uebernimm_startbefehl(self, nachricht_id: str) -> None:
+        """„Als Startbefehl übernehmen“ (REQ-21, Kriterium 12): Der Vorschlag aus der Antwort des
+        Agenten kommt in die Liste, gekennzeichnet „vom Agenten genannt“. Das Anheften bleibt
+        ``bestaetigt`` - der Klick ist die Bestätigung dieses einen Befehls. Abgelehnt, solange
+        Forge arbeitet, und wenn das Anheften nicht ``bestaetigt`` ist."""
+        with self._lock:
+            stand = self._stand
+            info = self._info.get(nachricht_id)
+            vorschlag = info.get("vorschlag") if info is not None else None
+            if stand is None or not vorschlag:
+                raise ForgeFehler(tr("Zu dieser Nachricht gibt es keinen vorgeschlagenen Startbefehl."))
+            if self._arbeit is not None:
+                raise ForgeFehler(_arbeit_text(self._arbeit))
+            if stand.zustand != BESTAETIGT:
+                raise ForgeFehler(tr("Einen Startbefehl übernehmen geht erst, wenn die Startbefehle bestätigt sind."))
+            assert info is not None  # noqa: S101 - Typ-Verengung: ohne Info gibt es keinen Vorschlag
+            info["vorschlag"] = None  # der Vorschlag verschwindet - auch, wenn es den Befehl schon gibt
+            if any(b.get("befehl") == vorschlag["befehl"] for b in stand.startbefehle):
+                raise ForgeFehler(tr("Dieser Startbefehl steht schon in der Liste."))
+            stand.startbefehle.append(
+                {
+                    "befehl": vorschlag["befehl"],
+                    "fundstelle": "",
+                    "adresse": vorschlag.get("adresse") or "",
+                    "quelle": QUELLE_AGENT,
+                }
+            )
+            self._speichern()
+            self._schreibe_bestand()
+
     def loesen(self, aufgehobenes: bool = False) -> None:
         """Anheften samt Gespräch entfernen; Projekt und Sitzungsordner bleiben unberührt. Das
-        Aufgehobene zum Projekt (Bestandsbild) bleibt stehen - außer mit ``aufgehobenes=True``."""
+        Aufgehobene zum Projekt (``.forge/``) bleibt stehen - außer mit ``aufgehobenes=True``:
+        Dann wird der Ordner ``.forge/`` entfernt."""
         with self._lock:
             if self._stand is None:
                 raise ForgeFehler(tr("Es ist kein Projekt angeheftet."))
-            ordner = self._bestand_ordner(self._stand.projekt) if aufgehobenes else None
+            # REQ-21, Kriterium 8: Das Aufgehobene ist der Ordner ``.forge/`` im Projekt.
+            ordner = self._forge_ordner(self._stand.projekt) if aufgehobenes else None
             if self._arbeit == ARBEIT_EINLESEN:
                 einlesen = True
                 self._loesen_verlangt = True
@@ -1156,7 +1809,7 @@ class Forge:
                 self._meldung = self._vergiss()
                 # Auch die gehaltene Ausgabe des letzten Startbefehls gehört zum Anheften.
                 self._play_proc = None
-                self._play = {"befehl": "", "adresse": "", "exit_code": None, "gestartet": None}
+                self._play = {"befehl": "", "adresse": "", "exit_code": None, "gestartet": None, "seit": None}
                 self._play_log.clear()
                 self._play_dropped = 0
         if ordner is not None:
@@ -1175,7 +1828,42 @@ class Forge:
         ``build_bilder`` (nicht ``None``) macht daraus eine **Build-Nachricht** aus dem Souffleur
         (REQ-18): Mit gehen genau die genannten Standbilder der laufenden Sitzung - das ersetzt für
         diese Nachricht „neu seit der letzten Nachricht“ -, und der Agent bekommt das Bestandsbild."""
-        build = build_bilder is not None
+        if build_bilder is not None:
+            return self._run(text, build=True, feste_bilder=build_bilder)
+        return self._run(text, bilder=bilder)
+
+    def trotzdem(self, nachricht_id: str) -> str:
+        """„Trotzdem bauen“ (REQ-21, Kriterium 17): dieselbe Nachricht noch einmal, mit dem Zusatz,
+        dass der Moderator die Ablehnung gesehen hat und den Bau verlangt - in diesem Lauf darf der
+        Agent weder fragen noch ablehnen. Je Ablehnung einmal. Übersteuert nur das Urteil des
+        Agenten: Es gelten die Bedingungen von „Run“. Liefert die Kennung der neuen Nachricht."""
+        with self._lock:
+            stand = self._stand
+            eintrag = next((n for n in stand.nachrichten if n["id"] == nachricht_id), None) if stand else None
+            info = self._info.get(nachricht_id)
+            if stand is None or eintrag is None:
+                raise ForgeFehler(tr("Diese Nachricht gibt es nicht."))
+            if eintrag["zustand"] != ABGELEHNT:
+                raise ForgeFehler(tr("„Trotzdem bauen“ gibt es nur nach einer Ablehnung."))
+            if info is None or not info.get("text"):
+                raise ForgeFehler(tr("Der Wortlaut dieser Nachricht ist nicht mehr bekannt – bitte neu senden."))
+            if info.get("trotzdem"):
+                raise ForgeFehler(tr("„Trotzdem bauen“ gibt es je Ablehnung nur einmal."))
+            text, build, namen = str(info["text"]), bool(info.get("build")), list(info.get("bilder") or [])
+        return self._run(text, build=build, feste_bilder=namen, trotzdem_von=nachricht_id)
+
+    def _run(
+        self,
+        text: str,
+        *,
+        bilder: Sequence[str] | None = None,
+        build: bool = False,
+        feste_bilder: Sequence[str] | None = None,
+        trotzdem_von: str | None = None,
+    ) -> str:
+        """``feste_bilder`` (nicht ``None``): genau diese Standbilder der laufenden Sitzung gehen
+        mit, statt der seit der letzten Nachricht neuen. ``trotzdem_von``: die abgelehnte Nachricht,
+        die hier noch einmal gesendet wird."""
         text = (text or "").strip()
         if not text:
             raise ForgeFehler(tr("Bitte eine Nachricht eingeben."))
@@ -1183,15 +1871,17 @@ class Forge:
             stand = self._stand
             if stand is None or stand.zustand != BESTAETIGT:
                 raise ForgeFehler(tr("„Run“ gibt es erst, wenn die Startbefehle bestätigt sind."))
+            if trotzdem_von is not None and self._info.get(trotzdem_von, {}).get("trotzdem"):
+                raise ForgeFehler(tr("„Trotzdem bauen“ gibt es je Ablehnung nur einmal."))
             self._belege(ARBEIT_NACHRICHT)
         try:
             projekt = Path(stand.projekt)
             # Die Konfiguration kann sich seit dem Anheften geändert haben.
             self._pruefe_git_konfiguration(projekt)
             self._pruefe_sauber(projekt)
-            if build:
+            if feste_bilder is not None:
                 sitzung, alle = self._marken()
-                namen = set(build_bilder or ())
+                namen = set(feste_bilder)
                 gewaehlt = [b for b in alle if b["name"] in namen][-MAX_BILDER:]
             else:
                 sitzung, alle, gewaehlt = self._waehle_bilder(bilder)
@@ -1213,7 +1903,14 @@ class Forge:
                 "zurueck": None,
             }
             pfade = [b["pfad"] for b in gewaehlt]
+            regeln = self.poc_regeln()["text"]
             with self._lock:
+                # REQ-21, G7: Fragen nur vor dem ersten Bau dieses Anheftens und nur in einer Runde;
+                # ablehnen in jedem Lauf außer einem „Trotzdem bauen“.
+                ablehnen_erlaubt = trotzdem_von is None
+                fragen_erlaubt = ablehnen_erlaubt and not any(
+                    n["zustand"] in (ERLEDIGT, RUECKFRAGE) for n in stand.nachrichten
+                )
                 stand.branch = branch
                 stand.nachrichten.append(eintrag)
                 self._info[eintrag["id"]] = {
@@ -1222,7 +1919,10 @@ class Forge:
                     "bilder": [b["name"] for b in gewaehlt],
                     "im_gespraech": True,
                     "build": build,
+                    "trotzdem_von": trotzdem_von,
                 }
+                if trotzdem_von is not None and trotzdem_von in self._info:
+                    self._info[trotzdem_von]["trotzdem"] = eintrag["id"]  # je Ablehnung einmal
                 self._bilder_gespraech.extend(p for p in pfade if p not in self._bilder_gespraech)
                 if sitzung is not None:
                     self._bild_basis = {str(sitzung): {b["name"] for b in alle}}
@@ -1241,6 +1941,10 @@ class Forge:
                     "zusammenfassung": stand.zusammenfassung,
                     # Nur in derselben Claude-Sitzung: Der Agent glaubt sonst, seine Änderungen stünden noch.
                     "verworfen": bool(stand.verworfen and stand.sitzung),
+                    # REQ-21: die POC-Regeln und was der Agent in diesem Lauf statt zu bauen darf.
+                    "poc_regeln": regeln,
+                    "fragen_erlaubt": fragen_erlaubt,
+                    "ablehnen_erlaubt": ablehnen_erlaubt,
                     **({"build": True, "bestandsbild": self._bestand_text()} if build else {}),
                 }
                 stand.verworfen = False
@@ -1271,12 +1975,15 @@ class Forge:
         projekt = Path(auftrag["projekt"])
         zustand, grund, commit, meldung = GESCHEITERT, None, None, None
         dateien: list[str] = []
+        fragen: list[str] = []
+        ablehnung: str | None = None
+        lauf: dict = {}  # bekommt die Antwort des Agenten (``agent``) für die Auswertung der Blöcke
         offen_lassen = False
         verworfen = False  # die Änderungen dieser Antwort wurden zurückgesetzt
         with self._lock:
             branch = self._stand.branch if self._stand is not None else None
         try:
-            code, fehler = self._kind(auftrag, info, NACHRICHT_GRENZE_S, {})
+            code, fehler = self._kind(auftrag, info, NACHRICHT_GRENZE_S, lauf)
             with self._lock:
                 gestoppt, ende = self._stop, self._ende
             if ende and not gestoppt:
@@ -1298,7 +2005,13 @@ class Forge:
                 verworfen = hindernis is None
                 grund = _mit_ruecksetzung(anlass, hindernis)
             elif not self.git(projekt, "status", "--porcelain").strip():
-                zustand = OHNE_AENDERUNG
+                # Nichts geändert: eine gewöhnliche Antwort - oder Fragen bzw. eine Ablehnung (REQ-21,
+                # Kriterien 14 und 16), ausgewertet nur aus der Antwort des Agenten.
+                zustand, fragen, ablehnung = werte_klaerung(
+                    "\n".join(lauf.get("agent") or ()),
+                    fragen_erlaubt=auftrag.get("fragen_erlaubt") is True,
+                    ablehnen_erlaubt=auftrag.get("ablehnen_erlaubt") is not False,
+                )
             elif (hindernis := self._hindernis(projekt, branch, eintrag["vorher"])) is not None:
                 # Kein Commit auf einen Stand, der nicht mehr der von Forge ist - und kein Zurücksetzen.
                 grund = tr(
@@ -1353,6 +2066,24 @@ class Forge:
                     eintrag["commit"] = commit
                     info["grund"] = grund
                     info["dateien"] = dateien
+                    info["fragen"] = fragen if zustand == RUECKFRAGE else []
+                    info["ablehnung"] = ablehnung if zustand == ABGELEHNT else None
+                    info["ausgewertet"] = (
+                        ["forge-fragen"]
+                        if zustand == RUECKFRAGE
+                        else ["forge-ablehnung"]
+                        if zustand == ABGELEHNT
+                        else []
+                    )
+                    if zustand in (ERLEDIGT, OHNE_AENDERUNG) and self._stand is not None:
+                        # REQ-21, Kriterium 11: der Startbefehl aus der Antwort - nur als Angebot, und
+                        # nur, wenn er gültig ist und noch nicht in der Liste steht.
+                        vorschlag = start_block("\n".join(lauf.get("agent") or ()))
+                        if vorschlag is not None and not any(
+                            b.get("befehl") == vorschlag["befehl"] for b in self._stand.startbefehle
+                        ):
+                            info["vorschlag"] = vorschlag
+                            info["ausgewertet"] = ["forge-start"]
                     if zustand == ERLEDIGT and commit and self._stand is not None:
                         self._vermerke_commit(betreff(auftrag["nachricht"]), dateien, commit)
                     if meldung is not None:
@@ -1533,7 +2264,14 @@ class Forge:
                 if line.startswith(_FEHLER_PREFIX):
                     fehler = line[len(_FEHLER_PREFIX) :].strip()
                 art, text = next(((a, line[len(p) :]) for p, a in _ARTEN if line.startswith(p)), ("info", line))
+                if art == "agent":
+                    # Die Antwort für die Auswertung der Blöcke - auch wenn der Verlauf schon voll ist.
+                    ergebnis.setdefault("agent", deque(maxlen=ANTWORT_ZEILEN)).append(text)
                 with self._lock:
+                    if art == "werkzeug":
+                        # Zahl und letzter Schritt - unabhängig von der Obergrenze des Verlaufs.
+                        ziel["schritte"] = int(ziel.get("schritte") or 0) + 1
+                        ziel["schritt"] = text
                     if len(ziel["zeilen"]) < _MAX_VERLAUF:
                         ziel["zeilen"].append({"art": art, "text": text})
             code = proc.wait()
@@ -1590,10 +2328,17 @@ class Forge:
                     env=play_env(),
                     start_new_session=True,
                 )
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
+                # ValueError: eine Zeile, die sich nicht starten lässt (etwa ein NUL-Zeichen).
                 raise ForgeFehler(tr("Prozessstart fehlgeschlagen: {fehler}", fehler=exc)) from exc
             self._play_proc = proc
-            self._play = {"befehl": zeile, "adresse": adresse, "exit_code": None, "gestartet": _jetzt()}
+            self._play = {
+                "befehl": zeile,
+                "adresse": adresse,
+                "exit_code": None,
+                "gestartet": _jetzt(),
+                "seit": time.time(),  # Wanduhr: die Karte bildet daraus „läuft seit m:ss“
+            }
             self._play_log.clear()
             self._play_dropped = 0
         self._starte(self._play_lesen, "audioscribe-forge-play", proc)
@@ -1613,6 +2358,92 @@ class Forge:
         with self._lock:
             if self._play_proc is proc:
                 self._play["exit_code"] = code
+
+    # --- Starten aus der Souffleur-Karte (REQ-21, Kriterien 12b und 12c) ---------------------------
+
+    def _startangebot(self) -> dict | None:
+        """Aufrufer hält den Lock. Der Startbefehl, den die Karte anbietet: der gültige Vorschlag aus
+        der jüngsten Nachricht, sonst der zuletzt in die Liste gekommene Startbefehl - nur bei einem
+        bestätigten Projekt, sonst ``None``."""
+        stand = self._stand
+        if stand is None or stand.zustand != BESTAETIGT:
+            return None
+        if stand.nachrichten:
+            juengste = stand.nachrichten[-1]["id"]
+            vorschlag = (self._info.get(juengste) or {}).get("vorschlag")
+            if vorschlag and not any(b.get("befehl") == vorschlag["befehl"] for b in stand.startbefehle):
+                return {
+                    "befehl": vorschlag["befehl"],
+                    "adresse": vorschlag.get("adresse") or "",
+                    "in_liste": False,
+                    "nachricht": juengste,
+                }
+        if stand.startbefehle:
+            letzter = stand.startbefehle[-1]
+            return {
+                "befehl": str(letzter.get("befehl") or ""),
+                "adresse": str(letzter.get("adresse") or ""),
+                "in_liste": True,
+                "nachricht": None,
+            }
+        return None
+
+    def startangebot(self) -> dict | None:
+        """Was die Karte in ``bereit`` zum Starten anbietet: ``befehl`` im Wortlaut, ``adresse`` und
+        ob er schon in der Liste steht - ``None``, wenn es nichts anzubieten gibt."""
+        with self._lock:
+            angebot = self._startangebot()
+        return {k: angebot[k] for k in ("befehl", "adresse", "in_liste")} if angebot is not None else None
+
+    def starte_angebot(self, befehl: str) -> None:
+        """„Starten“ aus der Karte - ein Klick statt zweier Schritte: Die gezeigte Befehlszeile muss
+        genau der angebotene Befehl sein (sonst ``StartGeaendert``, nichts geschieht). Ein noch
+        nicht übernommener Vorschlag kommt über ``uebernimm_startbefehl`` in die Liste (das Anheften
+        bleibt ``bestaetigt``), gestartet wird über ``play`` - derselbe Weg wie im Forge-Fenster,
+        mit denselben Bedingungen (bestätigt; höchstens ein Startbefehl zur Zeit)."""
+        with self._lock:
+            stand = self._stand
+            if stand is None or stand.zustand != BESTAETIGT:
+                raise ForgeFehler(tr("„Play“ gibt es erst, wenn die Startbefehle bestätigt sind."))
+            angebot = self._startangebot()
+            if angebot is None:
+                raise ForgeFehler(tr("Es gibt keinen Startbefehl zum Starten."))
+            if not isinstance(befehl, str) or befehl != angebot["befehl"]:
+                raise StartGeaendert(tr("Der Startbefehl hat sich geändert – bitte die neue Zeile ansehen."))
+            if self._play_proc is not None and self._play["exit_code"] is None:
+                # Wie bei „Play“ - und bevor ein Vorschlag übernommen wird: Abgelehnt ändert nichts.
+                raise ForgeFehler(tr("Es läuft schon ein Startbefehl – erst stoppen."))
+        if not angebot["in_liste"]:
+            self.uebernimm_startbefehl(angebot["nachricht"])
+        with self._lock:
+            liste = self._stand.startbefehle if self._stand is not None else []
+            index = next((i for i in range(len(liste) - 1, -1, -1) if liste[i].get("befehl") == befehl), None)
+        try:
+            self.play(befehl, index)
+        except (ValueError, OSError) as exc:
+            # Kein unbehandelter Fehler beim Start: mit Grund ablehnen. Ein eben übernommener Vorschlag
+            # bleibt in der Liste - der Moderator hat geklickt.
+            raise ForgeFehler(tr("Prozessstart fehlgeschlagen: {fehler}", fehler=exc)) from exc
+
+    def play_kurz(self) -> dict | None:
+        """Der laufende bzw. zuletzt gelaufene Startbefehl für die Souffleur-Karte: läuft er, seit
+        wann, Exit-Code, Adresse (solange er läuft) und die letzten fünf Zeilen seiner Ausgabe, jede
+        auf 200 Zeichen gekürzt. ``None``, solange keiner gestartet wurde. **Nur für die Anzeige:**
+        Die Ausgabe geht an keinen KI-Dienst und nicht auf die Platte (REQ-17, Kriterium 23)."""
+        with self._lock:
+            if self._play["gestartet"] is None:
+                return None
+            laeuft = self._play_proc is not None and self._play["exit_code"] is None
+            zeilen = [_gekuerzt(z, KARTE_ZEILE_MAX) for z in list(self._play_log)[-KARTE_ZEILEN:]]
+            return {
+                "befehl": self._play["befehl"],
+                "laeuft": laeuft,
+                "seit": self._play.get("seit"),
+                "gestartet": self._play["gestartet"],
+                "exit_code": self._play["exit_code"],
+                "adresse": self._play["adresse"] if laeuft else "",
+                "zeilen": zeilen,
+            }
 
     def play_stop(self) -> None:
         with self._lock:
@@ -1647,6 +2478,15 @@ def _leere_info() -> dict:
         "verbrauch": None,
         "im_gespraech": False,
         "build": False,  # Build-Nachricht aus dem Souffleur (REQ-18)
+        # REQ-21, nur im Speicher wie der Verlauf:
+        "fragen": [],  # nach ``rueckfrage``: höchstens drei Fragen des Agenten
+        "ablehnung": None,  # nach ``abgelehnt``: der Grund
+        "vorschlag": None,  # Startbefehl aus der Antwort, bis der Moderator ihn übernimmt
+        "trotzdem": None,  # nach ``abgelehnt``: Kennung der Nachricht „Trotzdem bauen“ (je Ablehnung eine)
+        "trotzdem_von": None,  # diese Nachricht ist ein „Trotzdem bauen“ zu jener
+        "ausgewertet": [],  # Namen der Blöcke, die Forge aus der Antwort ausgewertet hat (die Anzeige lässt sie weg)
+        "schritte": 0,  # Werkzeugschritte des Laufs - gezählt auch über die Obergrenze des Verlaufs hinaus
+        "schritt": None,  # der letzte davon
     }
 
 
@@ -1656,6 +2496,7 @@ def _arbeit_text(arbeit: str) -> str:
         ARBEIT_NACHRICHT: tr("Der Agent bearbeitet gerade eine Nachricht – erst abwarten oder stoppen."),
         ARBEIT_ZURUECK: tr("Eine Änderung wird gerade zurückgenommen."),
         ARBEIT_AUFRAEUMEN: tr("Forge setzt das Projekt nach einem Neustart noch zurück."),
+        ARBEIT_ANLEGEN: tr("Forge legt gerade ein neues POC an."),
     }.get(arbeit, arbeit)
 
 
@@ -1744,6 +2585,9 @@ def haenge_routen_an(app, forge: Forge, modus=None) -> None:
     def _tu(aktion: Callable[[], object]) -> JSONResponse:
         try:
             wert = aktion()
+        except PocEinrichten as exc:
+            # Kriterium 6a: keine Ablehnung, sondern die Rückfrage - maschinenlesbar, nichts geschrieben.
+            return JSONResponse({"detail": str(exc), "frage": "poc_einrichten", "poc": exc.auskunft}, status_code=409)
         except ForgeFehler as exc:
             raise HTTPException(409, str(exc)) from exc
         return JSONResponse({"ok": True, "id": wert if isinstance(wert, str) else None})
@@ -1767,9 +2611,43 @@ def haenge_routen_an(app, forge: Forge, modus=None) -> None:
             projekt = _text(body, "projekt")
             if modus is not None:
                 modus.pruefe_anheften(projekt)
-            forge.anheften(projekt, _text_oder_nichts(body, "wiki"))
+            forge.anheften(projekt, _text_oder_nichts(body, "wiki"), einrichten=body.get("einrichten") is True)
 
         return _tu(anheften)
+
+    @app.post("/api/forge/poc")
+    def api_forge_poc(body: dict = Body(...)):  # noqa: B008 - FastAPI liest den Rumpf so
+        """„Neues POC“ (REQ-21): Ordner, Git-Repo und ``CLAUDE.md`` anlegen und sofort anheften."""
+
+        def anlegen() -> None:
+            ort, name = _text(body, "ort"), _text(body, "name")
+            if modus is not None:
+                modus.pruefe_anheften(str(Path(ort.strip() or ".").expanduser() / name))
+            forge.neues_poc(ort, name)
+
+        return _tu(anlegen)
+
+    @app.get("/api/forge/poc-regeln")
+    def api_forge_poc_regeln():
+        return JSONResponse(forge.poc_regeln())
+
+    @app.post("/api/forge/poc-regeln")
+    def api_forge_poc_regeln_setzen(body: dict = Body(...)):  # noqa: B008 - FastAPI liest den Rumpf so
+        return _tu(lambda: forge.setze_poc_regeln(_text(body, "text")))
+
+    @app.post("/api/forge/poc-regeln/zuruecksetzen")
+    def api_forge_poc_regeln_zuruecksetzen():
+        return _tu(forge.poc_regeln_zuruecksetzen)
+
+    @app.post("/api/forge/startbefehl")
+    def api_forge_startbefehl(body: dict = Body(...)):  # noqa: B008 - FastAPI liest den Rumpf so
+        """„Als Startbefehl übernehmen“: der Vorschlag aus der Antwort zu dieser Nachricht."""
+        return _tu(lambda: forge.uebernimm_startbefehl(_text(body, "id")))
+
+    @app.post("/api/forge/trotzdem")
+    def api_forge_trotzdem(body: dict = Body(...)):  # noqa: B008 - FastAPI liest den Rumpf so
+        """„Trotzdem bauen“ an einer abgelehnten Nachricht im Forge-Fenster."""
+        return _tu(lambda: forge.trotzdem(_text(body, "id")))
 
     @app.post("/api/forge/einlesen")
     def api_forge_einlesen():
@@ -1832,17 +2710,22 @@ def haenge_routen_an(app, forge: Forge, modus=None) -> None:
 
 __all__ = [
     "ABGEBROCHEN",
+    "ABGELEHNT",
     "BESTAETIGT",
     "EINLESEN",
     "ERLEDIGT",
     "GESCHEITERT",
     "LAEUFT",
     "OHNE_AENDERUNG",
+    "RUECKFRAGE",
     "UNBESTAETIGT",
     "ZURUECKGENOMMEN",
     "Forge",
     "ForgeFehler",
+    "PocEinrichten",
+    "StartGeaendert",
     "build_forge_argv",
     "haenge_routen_an",
+    "ohne_bloecke",
     "play_env",
 ]

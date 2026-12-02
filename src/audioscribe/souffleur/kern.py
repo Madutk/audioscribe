@@ -12,6 +12,7 @@ Zitat. Erst dann wird markiert. Verzögerungen werden je Hinweis gemessen.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import queue
 import re
@@ -284,14 +285,22 @@ class Souffleur:
         if not str(segment.get("text", "")).strip():
             return
         eintrag = {**segment, "empfangen_mono": empfangen_mono if empfangen_mono is not None else time.monotonic()}
+        jetzt = self.uhr.jetzt()
+        if jetzt is None or jetzt < float(segment["end"]):
+            self.uhr.sync(float(segment["end"]) + float(segment.get("delay") or 0.0))
+        with self._lock:
+            forge = self._forge
+        if forge is not None:
+            # Diktat (REQ-22): Eine spät eintreffende Zeile der Mikrofonspur rückt in ihren Block nach -
+            # bevor ein Fenster sie sieht, denn diktierte Zeilen werden nicht zu Wünschen ausgewertet.
+            # Der Speicher ruft nichts auf; ein Fehler dort berührt die Sitzung nicht.
+            with contextlib.suppress(Exception):
+                forge.zeile(segment, self.uhr.jetzt())
         with self._lock:
             self._segmente.append(eintrag)
             self._segmente.sort(key=lambda s: (float(s["start"]), int(s.get("id", 0))))
             if self._aktiv and not self._beendet:
                 self._fenster.append(eintrag)
-        jetzt = self.uhr.jetzt()
-        if jetzt is None or jetzt < float(segment["end"]):
-            self.uhr.sync(float(segment["end"]) + float(segment.get("delay") or 0.0))
         self._wecker.set()
 
     def uebernehme(self, segment: dict) -> None:

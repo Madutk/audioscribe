@@ -671,25 +671,72 @@ body.pip .pip-bar { display: flex; align-items: center; gap: var(--s2); margin: 
 }
 
 
-/* Forge-Modus (REQ-18): feste Zeile in der Souffleur-Karte (der Schalter steht neben „Mitdenken“), „an Forge“ an der Zeile */
+/* Forge-Modus (REQ-18, aufgeraeumt mit REQ-22): feste Zeile in der Souffleur-Karte (der Schalter steht neben „Mitdenken“),
+   „an Forge“ an der Zeile. Aufbau: Kopf mit „…“ - eine Statuszeile - Balken - hoechstens ein Inhaltsblock - eine Knopfreihe. */
 .tag.forge { display: inline-flex; align-items: center; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: var(--radius-pill);
              background: var(--accent-soft); color: var(--accent-hover); flex: none; }
 .sf-forge { flex: none; margin: 0 0 var(--s3); padding: var(--s2) var(--s3); border: 1px solid var(--border); border-radius: var(--radius-sm);
-            background: var(--surface-2); }
+            background: var(--surface-2); position: relative; min-width: 0; }
 .sf-forge[hidden] { display: none; }
 .sf-forge-kopf { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
-.sf-forge-projekt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-size: 13px; }
-.sf-forge-status { flex: 0 1 auto; min-width: 0; font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums;
-                   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sf-forge-projekt { flex: 0 2 auto; }
-.sf-forge-hinweis { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; color: var(--warn); }
-.sf-forge-hinweis[hidden] { display: none; }
-.sf-forge-kopf button { flex: none; }
-.sf-forge-kopf button.start { width: auto; min-height: 28px; padding: 4px 10px; font-size: 12px; }
-.sf-forge-kopf button.start.scharf { outline: 2px solid var(--err); outline-offset: 2px; }
-.sf-forge .hint, .sf-forge .err { margin: var(--s2) 0 0; font-size: 12px; }
-.sf-forge .err:empty { display: none; }
-.sf-forge-liste { list-style: none; margin: var(--s2) 0 0; padding: 0; max-height: 40vh; overflow: auto; overscroll-behavior: contain; }
+.sf-forge-projekt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-size: 13px; flex: 0 1 auto; }
+.sf-forge-kopf .icon-btn { flex: none; width: 28px; height: 28px; margin: -4px -6px -4px 0; }
+/* Menue „…“ (REQ-22, Kriterium 17): haengt an der Zeile - auch im ausgekoppelten Fenster (keine Regel body.pip blendet es aus) */
+.sf-forge-menu { top: 34px; right: var(--s2); min-width: 0; width: max-content; max-width: calc(100% - 2 * var(--s2)); }
+.sf-forge-menu > button { flex-direction: column; align-items: flex-start; gap: 0; height: auto; white-space: normal; }
+.sf-forge-menu > button small { font-size: 11px; font-weight: 400; color: var(--fg-muted); }
+.sf-forge-menu > button small:empty { display: none; }
+.sf-forge-menu > button:disabled { opacity: 1; color: var(--fg-faint); cursor: not-allowed; background: transparent; }
+/* Die eine Statuszeile (REQ-21, Kriterium 20): bricht auf hoechstens zwei Zeilen um und endet darueber mit „…“ */
+.sf-forge .sf-forge-status { margin: 4px 0 0; min-width: 0; font-size: 12px; line-height: 1.4; color: var(--fg-muted); font-variant-numeric: tabular-nums;
+                   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+                   white-space: normal; overflow-wrap: anywhere; }
+.sf-forge-status[data-art="grund"], .sf-forge-status[data-art="kein_bestandsbild"], .sf-forge-status[data-art="unbestaetigt"] { color: var(--warn); }
+.sf-forge-status[data-art="diktat"] { color: var(--err); font-weight: 600; }
+.sf-forge-status[data-art="ergebnis"], .sf-forge-status[data-art="laeuft"] { color: var(--fg); }
+/* Der Verweis eines Hinweises („Neu einlesen“, „ansehen“) ist Teil der Zeile, kein Knopf der Knopfreihe */
+.sf-forge-status .sf-forge-verweis { display: inline; min-height: 0; margin-left: 6px; padding: 0; border: 0; font: inherit; font-weight: 600;
+                   text-decoration: underline; color: var(--accent); background: transparent; }
+.sf-forge-status .sf-forge-verweis[hidden] { display: none; }
+/* Laufender Balken ohne Prozent (REQ-21, Kriterium 19) */
+.sf-forge-balken { height: 3px; margin-top: 6px; border-radius: var(--radius-pill); background: var(--border); overflow: hidden; }
+.sf-forge-balken[hidden] { display: none; }
+.sf-forge-balken > i { display: block; width: 30%; height: 100%; border-radius: inherit; background: var(--accent);
+                       animation: sf-forge-lauf 1.6s ease-in-out infinite; }
+@keyframes sf-forge-lauf { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
+@media (prefers-reduced-motion: reduce) { .sf-forge-balken > i { animation: none; width: 100%; opacity: .35; } }
+.sf-forge .hint { margin: var(--s2) 0 0; font-size: 12px; }
+/* Die eine Knopfreihe (REQ-22, Kriterien 14 und 19): passt bei 360 Pixeln in eine Reihe; der hervorgehobene Knopf steht vorn */
+.sf-forge-knoepfe { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; margin-top: var(--s2); }
+.sf-forge-knoepfe[hidden], .sf-forge-knoepfe [hidden] { display: none; }
+.sf-forge-knoepfe button, .sf-forge-knoepfe a.knopf { flex: 0 1 auto; min-width: 0; min-height: 28px; padding: 4px 9px; font-size: 12px; white-space: nowrap; }
+.sf-forge-knoepfe[data-anzahl="4"] { gap: 4px; }
+.sf-forge-knoepfe[data-anzahl="4"] button, .sf-forge-knoepfe[data-anzahl="4"] a.knopf { padding: 4px 6px; }
+.sf-forge-knoepfe button.start { width: auto; border-radius: var(--radius-sm); }
+.sf-forge-knoepfe button.start.scharf { outline: 2px solid var(--err); outline-offset: 2px; }
+.sf-forge-knoepfe a.knopf { display: inline-flex; align-items: center; justify-content: center; border: 1px solid transparent; border-radius: var(--radius-sm);
+                   background: var(--accent); color: #fff; font-weight: 600; text-decoration: none; }
+.sf-forge-knoepfe a.knopf:hover { background: var(--accent-hover); }
+/* Inhaltsblock „Vorschau“: Diktat-Bloecke (REQ-22) ueber den Stichpunkten; eine Scrollflaeche fuer beides */
+.sf-forge-vorschau { margin-top: var(--s2); max-height: 40vh; overflow: auto; overscroll-behavior: contain; }
+.sf-forge-vorschau[hidden] { display: none; }
+.sf-forge-block { margin: 0 0 var(--s2); padding: 6px var(--s2); border-left: 3px solid var(--accent); background: var(--surface);
+                  border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font-size: 13px; line-height: 1.4; }
+.sf-forge-block-kopf { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sf-forge-block-kopf .meta { min-width: 0; font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sf-forge-block .icon-btn { flex: none; width: 24px; height: 24px; }
+.sf-forge-block .icon-btn .ic { width: 14px; height: 14px; }
+.sf-forge-block .klappe .ic { transition: transform .15s; }
+.sf-forge-block.auf .klappe .ic { transform: rotate(90deg); }
+.sf-forge-block ol { list-style: none; margin: 4px 0 0; padding: 0; }
+.sf-forge-block li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 var(--s2); align-items: start; padding: 2px 0; }
+.sf-forge-block li time { font: 11px/1.7 var(--mono); color: var(--fg-muted); }
+.sf-forge-block li .wortlaut { overflow-wrap: anywhere; }
+.sf-forge-block-mehr { min-height: 0; padding: 2px 0; font-size: 12px; }
+.sf-forge-block .mitschrift { margin: 2px 0 0; font-size: 12px; color: var(--fg-muted); }
+.tag.diktiert { display: inline-flex; flex: none; font-size: 10px; font-weight: 700; padding: 0 6px; border-radius: var(--radius-pill);
+                background: var(--accent-soft); color: var(--accent-hover); }
+.sf-forge-liste { list-style: none; margin: 0; padding: 0; }
 .sf-forge-liste li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--s2); align-items: start;
                      padding: 6px 0; border-top: 1px solid var(--border); font-size: 13px; line-height: 1.4; }
 .sf-forge-liste li .satz { overflow-wrap: anywhere; }
@@ -702,12 +749,23 @@ body.pip .pip-bar { display: flex; align-items: center; gap: var(--s2); margin: 
 .tag.neu { background: var(--ok-soft); color: var(--ok); }
 .tag.geaendert { background: var(--warn-soft); color: var(--warn); }
 .tag.hand { border: 1px solid var(--border); color: var(--fg-muted); font-weight: 500; }
-.sf-forge-ergebnis { margin-top: var(--s2); font-size: 12px; line-height: 1.45; color: var(--fg-muted); overflow-wrap: anywhere; }
-.sf-forge-ergebnis[hidden] { display: none; }
-.sf-forge-ergebnis .antwort { color: var(--fg); }
 .seg .an-forge { display: none; margin-left: 6px; padding: 0 7px; min-height: 0; font-size: 11px; font-weight: 500; line-height: 1.6; font-family: inherit;
                  border: 1px solid var(--border); border-radius: var(--radius-pill); background: transparent; color: var(--fg-muted); cursor: pointer; }
 .seg .an-forge:hover { border-color: var(--accent); color: var(--accent); background: transparent; }
 .seg .an-forge:disabled { cursor: default; border-style: dashed; color: var(--fg-faint); }
 body.forge-modus .seg:not(.partial) .an-forge { display: inline-flex; }
-.sf-forge-hinweis button.scharf { outline: 2px solid var(--warn); outline-offset: 2px; }
+/* Inhaltsblock „Start“ (REQ-21, Kriterien 12b und 12c): die Befehlszeile im Wortlaut, darunter die letzten Zeilen der Ausgabe */
+.sf-forge-start { margin-top: var(--s2); font-size: 12px; }
+.sf-forge-start[hidden], .sf-forge-start [hidden] { display: none; }
+.sf-forge-befehl { display: block; padding: 4px 8px; border-radius: var(--radius-sm); background: var(--code-bg); font: 12px/1.45 var(--mono);
+                   white-space: pre-wrap; overflow-wrap: anywhere; }
+.sf-forge-start .tag.neu { margin-top: 4px; }
+.sf-forge-ausgabe { margin: 6px 0 0; padding: 4px 8px; max-height: 9em; overflow: auto; border-radius: var(--radius-sm); background: var(--code-bg);
+                    font: 11px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Inhaltsblock „Klaerung“ (REQ-21): Fragen oder Grund der Ablehnung, Feld fuer die Antwort */
+.sf-forge-klaerung { margin-top: var(--s2); padding: var(--s2) var(--s3); border-left: 3px solid var(--warn); background: var(--surface);
+                     border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font-size: 13px; line-height: 1.4; }
+.sf-forge-klaerung[hidden], .sf-forge-klaerung [hidden] { display: none; }
+.sf-forge-fragen { margin: 0 0 var(--s2); padding-left: 20px; overflow-wrap: anywhere; }
+.sf-forge-grund { margin: 0; overflow-wrap: anywhere; }
+.sf-forge-klaerung textarea { width: 100%; min-height: 48px; margin: 0; font-size: 13px; resize: vertical; }

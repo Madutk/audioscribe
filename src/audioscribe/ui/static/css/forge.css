@@ -72,6 +72,13 @@ textarea.forge-kurz { min-height: 76px; }
 /* Paket waehrend der Vorschau, Kennzeichen „Build“ im Verlauf */
 .forge-paket { margin-bottom: var(--s3); padding: var(--s3); border: 1px dashed var(--accent); border-radius: var(--radius-sm); background: var(--surface-2); }
 .forge-paket-kopf { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+/* Diktat-Block im Paket (REQ-22): der Wortlaut ganz, je Zeile mit Zeit */
+.forge-paket-block { margin: var(--s2) 0; padding: var(--s2) var(--s3); border-left: 3px solid var(--accent); background: var(--surface);
+                     border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.forge-paket-block p { margin: 0 0 4px; font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.forge-paket-block ol { list-style: none; margin: 0; padding: 0; }
+.forge-paket-block li { margin: 0 0 2px; overflow-wrap: anywhere; }
+.forge-paket-block time { font: 12px/1.4 var(--mono); color: var(--fg-muted); }
 .forge-paket-liste { margin: var(--s2) 0; padding-left: 22px; }
 .forge-paket-liste li { margin-bottom: var(--s2); overflow-wrap: anywhere; }
 .forge-paket-liste .satz { font-weight: 500; }
@@ -82,3 +89,26 @@ textarea.forge-kurz { min-height: 76px; }
 
 /* Startbefehle hervorheben, wenn die Forge-Zeile des Souffleurs hierher fuehrt (REQ-18, Kriterium 35) */
 .forge-hervor { outline: 2px solid var(--accent); outline-offset: 6px; border-radius: var(--radius-sm); transition: outline-color .3s; }
+
+/* Forge fuer POCs (REQ-21): „Neues POC“, POC-Regeln, Fragen/Ablehnung und Startvorschlag an der Nachricht */
+.forge-poc { margin-top: var(--s4); padding-top: var(--s3); border-top: 1px solid var(--border); }
+.forge-poc h3 { margin: 0 0 var(--s2); font-size: 14px; font-weight: 600; }
+.forge-regeln > summary { display: flex; align-items: center; gap: var(--s2); cursor: pointer; list-style-position: inside; }
+.forge-regeln > summary h2 { display: inline; margin: 0; }
+.forge-regeln[open] > summary { margin-bottom: var(--s3); }
+textarea.forge-regeln-text { min-height: 260px; font: 13px/1.5 var(--mono); }
+.forge-klaerung, .forge-vorschlag { margin: var(--s2) 0 0; padding: var(--s2) var(--s3); border: 1px solid var(--border);
+                                    border-left: 3px solid var(--warn); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--surface); }
+.forge-vorschlag { border-left-color: var(--ok); }
+.forge-klaerung p, .forge-vorschlag p { margin: 0 0 4px; font-size: 13px; }
+.forge-klaerung ol { margin: 0 0 4px; padding-left: 22px; overflow-wrap: anywhere; }
+.forge-vorschlag code { display: block; padding: 4px 8px; background: var(--code-bg); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.forge-vorschlag .forge-fakten { display: block; }
+.forge-klaerung .row, .forge-vorschlag .row { align-items: center; gap: var(--s2); flex-wrap: wrap; }
+
+/* Rueckfrage „POC einrichten?“ beim Anheften eines Ordners ohne Git (REQ-21, Kriterium 6a) */
+.forge-poc-frage { margin: 0 0 var(--s3); padding: var(--s2) var(--s3); border: 1px solid var(--border); border-left: 3px solid var(--warn);
+                   border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--surface); }
+.forge-poc-frage[hidden] { display: none; }
+.forge-poc-frage p { margin: 0 0 var(--s2); font-size: 13px; overflow-wrap: anywhere; }
+.forge-poc-frage .forge-knoepfe { margin-top: 0; }

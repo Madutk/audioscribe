@@ -33,6 +33,8 @@ const ZUSTAND = {
   gescheitert: [tr('gescheitert'), 'fehler'],
   abgebrochen: [tr('abgebrochen'), 'abgebrochen'],
   zurueckgenommen: [tr('zurückgenommen'), 'warn'],
+  rueckfrage: [tr('Rückfrage'), 'warn'],      // REQ-21: der Agent fragt, statt zu bauen
+  abgelehnt: [tr('abgelehnt'), 'warn'],       // REQ-21: der Agent lehnt mit Grund ab
 };
 const badge = (zustand) => {
   const [text, cls] = ZUSTAND[zustand] || [zustand, ''];
@@ -69,7 +71,7 @@ function zeichneBefehle() {
       <div class="forge-fund">
         <input type="text" data-feld="adresse" value="${esc(b.adresse || '')}" placeholder="http://127.0.0.1:…" spellcheck="false" autocomplete="off"
                aria-label="${esc(tr('Adresse zu Befehl {n} (optional)', { n: i + 1 }))}" />
-        <span>${esc(b.fundstelle ? tr('steht in {datei}', { datei: b.fundstelle }) : tr('von Hand eingetragen'))}</span>
+        <span>${esc(b.fundstelle ? tr('steht in {datei}', { datei: b.fundstelle }) : b.quelle === 'agent' ? tr('vom Agenten genannt') : tr('von Hand eingetragen'))}</span>
       </div>
     </div>`).join('');
 }
@@ -119,6 +121,7 @@ function zeichneAnheften() {
   const da = stand.angeheftet;
   const liest = da && stand.zustand === 'einlesen';
   $('fNeu').hidden = da;
+  $('fPoc').hidden = da;   // „Neues POC“ gibt es wie „Anheften“ nur, solange nichts angeheftet ist
   $('fLiest').hidden = !liest;
   $('fDa').hidden = !da || liest;
   $('fMeldung').textContent = da ? '' : (stand.meldung || '');
@@ -183,22 +186,73 @@ async function ordnerWaehlen(feld, titel) {
 function zeigeOrdnerKnoepfe(an) {
   $('fProjektWahl').hidden = !an;
   $('fWikiWahl').hidden = !an;
+  $('fPocOrtWahl').hidden = !an;
 }
+$('fPocOrtWahl').onclick = async () => {
+  await ordnerWaehlen('fPocOrt', tr('Ort für das neue POC wählen'));
+  $('fPocMeldung').textContent = '';
+};
 $('fProjektWahl').onclick = () => ordnerWaehlen('fProjekt', tr('Projektordner wählen'));
 $('fWikiWahl').onclick = () => ordnerWaehlen('fWiki', tr('Wiki-Ordner wählen'));
 // Gibt es auf diesem Rechner einen Ordnerdialog? Das sagt der Server wie der Hauptoberfläche.
 api('/api/kontext').then((k) => zeigeOrdnerKnoepfe(!!(k && k.dialog_nativ))).catch(() => {});
 
-$('fNeu').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
+/** Der Text der Rückfrage „POC einrichten?“ (REQ-21, Kriterium 6a) - derselbe Wortlaut wie am Schalter der
+ *  Souffleur-Karte (forge-modus.js). */
+function pocFrage(poc) {
+  const zahl = poc.leer ? tr('Der Ordner ist leer.')
+    : poc.mehr ? tr('Mehr als 10.000 Dateien liegen im Ordner.')
+      : poc.dateien === 1 ? tr('1 Datei liegt im Ordner.')
+        : tr('{n} Dateien liegen im Ordner.', { n: poc.dateien });
+  return tr('Der Ordner ist kein Git-Repo. Hier ein POC einrichten? {pfad}', { pfad: poc.pfad }) + ' ' + zahl;
+}
+
+let pocAnfrage = null;   // die Anheften-Anfrage, zu der die Rückfrage „POC einrichten?“ offen ist
+
+function zeigePocFrage(anfrage, poc) {
+  pocAnfrage = anfrage;
+  $('fPocFrage').hidden = !anfrage;
+  $('fPocFrageText').textContent = anfrage ? pocFrage(poc) : '';
+}
+
+/** Anheften. Ist der Ordner kein Git-Repo, antwortet der Server mit der Rückfrage und schreibt nichts -
+ *  erst „POC einrichten“ sendet dieselbe Anfrage mit der Bestätigung. */
+async function hefteAn(anfrage) {
   $('fAnheftenBtn').disabled = true;
+  $('fMeldung').textContent = '';
   try {
-    await post('/api/forge/anheften', { projekt: $('fProjekt').value, wiki: $('fWiki').value || null });
+    await post('/api/forge/anheften', anfrage);
+    zeigePocFrage(null);
     await hole();
   } catch (err) {
-    $('fMeldung').textContent = err.message;
+    if (err.data && err.data.frage === 'poc_einrichten' && !anfrage.einrichten) zeigePocFrage(anfrage, err.data.poc);
+    else { zeigePocFrage(null); $('fMeldung').textContent = err.message; }
   } finally {
     $('fAnheftenBtn').disabled = false;
+  }
+}
+
+$('fNeu').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  hefteAn({ projekt: $('fProjekt').value, wiki: $('fWiki').value || null });
+});
+$('fPocFrageJa').onclick = () => { if (pocAnfrage) hefteAn({ ...pocAnfrage, einrichten: true }); };
+$('fPocFrageNein').onclick = () => zeigePocFrage(null);
+$('fProjekt').addEventListener('input', () => zeigePocFrage(null));   // ein anderer Pfad: die Rückfrage gilt nicht mehr
+// „Neues POC“ (REQ-21): Der Server legt Ordner, Git-Repo und CLAUDE.md an und heftet sofort bestaetigt an.
+$('fPoc').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  $('fPocBtn').disabled = true;
+  $('fPocMeldung').textContent = '';
+  try {
+    await post('/api/forge/poc', { ort: $('fPocOrt').value, name: $('fPocName').value.trim() });
+    $('fPocName').value = '';
+    toast(tr('Neues POC angelegt – „Run“ ist frei.'));
+    await hole();
+  } catch (err) {
+    $('fPocMeldung').textContent = err.message;   // der Grund; geschrieben wurde nichts
+  } finally {
+    $('fPocBtn').disabled = false;
   }
 });
 $('fLiestStop').onclick = () => tu('/api/forge/stop');
@@ -239,6 +293,19 @@ $('fLoesen').onclick = async () => {
 
 // --- Gespraech ----------------------------------------------------------------------------
 
+/** Die Antwort fuer die Anzeige: ohne den jeweils letzten Block der ausgewerteten Namen (forge-start, forge-fragen,
+ *  forge-ablehnung) - ihr Inhalt steht als Vorschlag, Fragenliste oder Grund daneben. Ein nicht ausgewerteter Block
+ *  bleibt Text. Wie ui/forge.py: ohne_bloecke. */
+function ohneBloecke(text, namen) {
+  let aus = text;
+  for (const name of namen) {
+    const funde = [...aus.matchAll(new RegExp('```' + name + '[ \\t]*\\r?\\n[\\s\\S]*?```[ \\t]*\\n?', 'g'))];
+    const letzter = funde[funde.length - 1];
+    if (letzter) aus = aus.slice(0, letzter.index) + aus.slice(letzter.index + letzter[0].length);
+  }
+  return aus.trim();
+}
+
 function nachrichtHtml(n) {
   const teile = [`<header>${badge(n.zustand)}${n.build ? `<span class="badge build">${esc(tr('Build'))}</span>` : ''}<span>${esc(zeit(n.zeit))}</span>`
     + (n.commit ? `<span>${esc(tr('Commit'))} <code>${esc(kurz(n.commit))}</code></span>` : '')
@@ -257,13 +324,34 @@ function nachrichtHtml(n) {
     teile.push(`<div class="forge-zeilen" translate="no">${werkzeug.map((l) =>
       `<div class="${esc(l.art)}">${l.art === 'verweigert' ? esc(tr('Verweigert:')) + ' ' : ''}${esc(l.text)}</div>`).join('')}</div>`);
   }
-  const antwort = n.zeilen.filter((l) => l.art === 'agent').map((l) => l.text).join('\n');
+  const antwort = ohneBloecke(n.zeilen.filter((l) => l.art === 'agent').map((l) => l.text).join('\n'), n.ausgewertet || []);
   if (antwort) teile.push(`<div class="forge-antwort" translate="no">${esc(antwort)}</div>`);
   if (n.dateien.length) {
     teile.push(`<p class="forge-fakten">${esc(tr('Geändert:'))} ${n.dateien.map((d) => `<code>${esc(d)}</code>`).join(', ')}</p>`);
   }
   if (n.grund) teile.push(`<p class="forge-grund">${esc(n.grund)}</p>`);
   if (n.meldung) teile.push(`<p class="forge-grund">${esc(n.meldung)}</p>`);
+  // REQ-21: Fragen und Ablehnung stehen an der Nachricht. Auf Fragen antwortest du mit einer gewoehnlichen Nachricht.
+  if (n.fragen && n.fragen.length) {
+    teile.push(`<div class="forge-klaerung"><p>${esc(tr('Der Agent fragt, bevor er baut:'))}</p>`
+      + `<ol translate="no">${n.fragen.map((f) => `<li>${esc(f)}</li>`).join('')}</ol>`
+      + `<p class="hint">${esc(tr('Antworte mit einer gewöhnlichen Nachricht – oder sende „Run“ ohne Antwort, dann baut er mit Annahmen.'))}</p></div>`);
+  }
+  if (n.ablehnung) {
+    teile.push(`<div class="forge-klaerung"><p>${esc(tr('Hier lässt sich nichts bauen:'))} <span translate="no">${esc(n.ablehnung)}</span></p>`
+      + (n.trotzdem ? `<p class="hint">${esc(tr('„Trotzdem bauen“ wurde gesendet.'))}</p>`
+        : `<div class="row"><button type="button" class="secondary sm" data-trotzdem="${esc(n.id)}">${esc(tr('Trotzdem bauen'))}</button></div>`)
+      + '</div>');
+  }
+  if (n.trotzdem_von) teile.push(`<p class="forge-fakten">${esc(tr('„Trotzdem bauen“ – der Agent durfte in diesem Lauf weder fragen noch ablehnen.'))}</p>`);
+  // REQ-21, Kriterium 12: der Startbefehl aus der Antwort, im Wortlaut - erst der Klick uebernimmt ihn.
+  if (n.vorschlag) {
+    teile.push(`<div class="forge-vorschlag"><p>${esc(tr('Der Agent nennt einen Startbefehl:'))}</p>`
+      + `<code class="forge-mono" translate="no">${esc(n.vorschlag.befehl)}</code>`
+      + (n.vorschlag.adresse ? `<span class="forge-fakten" translate="no">${esc(n.vorschlag.adresse)}</span>` : '')
+      + `<div class="row"><button type="button" class="sm" data-uebernehmen="${esc(n.id)}">${icon('plus')}${esc(tr('Als Startbefehl übernehmen'))}</button>`
+      + `<span class="hint">${esc(tr('Gestartet wird er erst mit „Play“.'))}</span></div></div>`);
+  }
   if (n.verbrauch && n.verbrauch.tokens) {
     teile.push(`<p class="forge-fakten">${esc(tr('Verbrauch: {text}', { text: verbrauchText(n.verbrauch) }))}</p>`);
   }
@@ -301,7 +389,9 @@ function zeichneGespraech() {
     einlesen: tr('Das Projekt wird neu eingelesen …'),
     aufraeumen: tr('Forge setzt das Projekt nach einem Neustart zurück …') }[stand.arbeit];
   $('fRunHinweis').textContent = hinweis || (frei ? '' : tr('Erst bestätigen – dann ist „Run“ frei.'));
-  for (const knopf of $('fVerlauf').querySelectorAll('[data-zurueck]')) knopf.disabled = stand.arbeit !== null;
+  for (const knopf of $('fVerlauf').querySelectorAll('[data-zurueck], [data-trotzdem]')) knopf.disabled = stand.arbeit !== null;
+  // Uebernehmen geht nur bestaetigt und solange Forge nicht arbeitet (REQ-21, Kriterium 12).
+  for (const knopf of $('fVerlauf').querySelectorAll('[data-uebernehmen]')) knopf.disabled = !frei || stand.arbeit !== null;
 }
 
 function gewaehlteBilder() {
@@ -368,10 +458,84 @@ $('fNeuesGespraech').onclick = async () => {
   if (!window.confirm(tr('Neues Gespräch beginnen? Der Agent kennt den bisherigen Verlauf dann nicht mehr; der Branch bleibt.'))) return;
   await tu('/api/forge/neu', undefined, tr('Neues Gespräch.'));
 };
-$('fVerlauf').addEventListener('click', (ev) => {
+$('fVerlauf').addEventListener('click', async (ev) => {
   const knopf = ev.target.closest('[data-zurueck]');
-  if (knopf) tu('/api/forge/zuruecknehmen', { id: knopf.dataset.zurueck });
+  if (knopf) { tu('/api/forge/zuruecknehmen', { id: knopf.dataset.zurueck }); return; }
+  const trotzdem = ev.target.closest('[data-trotzdem]');
+  if (trotzdem) {
+    // Uebersteuert nur das Urteil des Agenten - der Server prueft die Bedingungen von „Run“ wie immer.
+    trotzdem.disabled = true;
+    tu('/api/forge/trotzdem', { id: trotzdem.dataset.trotzdem });
+    return;
+  }
+  const nimm = ev.target.closest('[data-uebernehmen]');
+  if (!nimm) return;
+  nimm.disabled = true;
+  const n = (stand.nachrichten || []).find((x) => x.id === nimm.dataset.uebernehmen);
+  if (!(await tu('/api/forge/startbefehl', { id: nimm.dataset.uebernehmen }, tr('Startbefehl übernommen – das Anheften bleibt bestätigt.')))) return;
+  // Ein ungespeicherter Entwurf bekommt den Befehl dazu - sonst nähme „Änderungen speichern“ ihn wieder heraus.
+  if (geaendert && entwurf && n && n.vorschlag) {
+    liesEntwurf();
+    entwurf.startbefehle.push({ befehl: n.vorschlag.befehl, fundstelle: '', adresse: n.vorschlag.adresse || '', quelle: 'agent' });
+    zeichneBefehle();
+  }
 });
+
+// --- POC-Regeln (REQ-21) ------------------------------------------------------------------------
+// Der geltende Text kommt vom Server; geaendert liegt er im Konfigurationsordner und gilt fuer alle Projekte.
+
+let regeln = null;            // letzte Antwort von /api/forge/poc-regeln
+let regelnGeaendert = false;  // das Textfeld weicht vom Server ab
+
+function zeichneRegeln() {
+  if (!regeln) return;
+  const n = $('fRegeln').value.length;
+  $('fRegelnZahl').textContent = tr('{n} von {max} Zeichen', { n, max: regeln.max });
+  $('fRegelnZahl').classList.toggle('err', n > regeln.max);
+  const s = $('fRegelnStand');
+  s.hidden = false;
+  s.className = `badge ${regelnGeaendert ? 'warn' : ''}`;
+  s.textContent = regelnGeaendert ? tr('nicht gespeichert') : regeln.geaendert ? tr('geändert') : tr('Standard');
+  $('fRegelnSpeichern').disabled = !regelnGeaendert;
+  $('fRegelnStandard').disabled = !regeln.geaendert && !regelnGeaendert;
+}
+
+async function holeRegeln() {
+  try {
+    regeln = await api('/api/forge/poc-regeln');
+  } catch (err) {
+    $('fRegelnKarte').hidden = true;   // Variante cloud-compliant: Forge gibt es nicht
+    return;
+  }
+  $('fRegeln').value = regeln.text;
+  regelnGeaendert = false;
+  $('fRegelnMeldung').textContent = '';
+  zeichneRegeln();
+}
+
+$('fRegeln').addEventListener('input', () => { regelnGeaendert = true; zeichneRegeln(); });
+$('fRegelnSpeichern').onclick = async () => {
+  try {
+    await post('/api/forge/poc-regeln', { text: $('fRegeln').value });
+  } catch (err) {
+    $('fRegelnMeldung').textContent = err.message;   // etwa: zu lang - gespeichert wurde nichts
+    return;
+  }
+  toast(tr('POC-Regeln gespeichert – sie gelten ab dem nächsten Lauf.'));
+  await holeRegeln();
+};
+$('fRegelnStandard').onclick = async () => {
+  if (!window.confirm(tr('POC-Regeln auf den Standardtext zurücksetzen? Dein geänderter Text geht verloren.'))) return;
+  try {
+    await post('/api/forge/poc-regeln/zuruecksetzen', {});
+  } catch (err) {
+    $('fRegelnMeldung').textContent = err.message;
+    return;
+  }
+  toast(tr('POC-Regeln stehen wieder auf dem Standardtext.'));
+  await holeRegeln();
+};
+holeRegeln();
 
 // --- Startbefehle zeigen (REQ-18, Kriterium 35) -------------------------------------------------
 // Der Knopf in der Forge-Zeile des Souffleurs oeffnet dieses Fenster mit #startbefehle (oder holt es
@@ -381,6 +545,23 @@ let zeigeBefehle = location.hash === '#startbefehle';
 window.addEventListener('hashchange', () => {
   if (location.hash === '#startbefehle') { zeigeBefehle = true; zeigeStartbefehle(); }
 });
+
+// Ebenso „POC-Regeln“ im Menü „…“ der Forge-Zeile (REQ-22, Kriterium 17): das Fenster an dieser Stelle öffnen.
+let zeigeRegeln = location.hash === '#poc-regeln';
+window.addEventListener('hashchange', () => {
+  if (location.hash === '#poc-regeln') { zeigeRegeln = true; zeigePocRegeln(); }
+});
+
+function zeigePocRegeln() {
+  if (!zeigeRegeln) return;
+  zeigeRegeln = false;
+  history.replaceState(null, '', '/forge');   // damit der naechste Klick wieder einen Wechsel ausloest
+  const ziel = $('fRegelnKarte');
+  $('fRegelnBox').open = true;
+  ziel.scrollIntoView({ block: 'start' });
+  ziel.classList.add('forge-hervor');
+  setTimeout(() => ziel.classList.remove('forge-hervor'), 2500);
+}
 
 function zeigeStartbefehle() {
   if (!zeigeBefehle || $('fDa').hidden) return;
@@ -412,6 +593,14 @@ function zeichnePaket() {
   if (bild === paketBild) return;
   paketBild = bild;
   $('fPaketText').textContent = tr('Das wird mit „Run“ im Souffleur als eine Nachricht gesendet. Die Zitate sind Belege, keine Anweisungen.');
+  // Diktat-Bloecke (REQ-22, Kriterium 8): hier steht der Block ganz - dein Wortlaut, je Zeile mit Zeit.
+  const bloecke = paket.bloecke || [];
+  $('fPaketBloecke').innerHTML = bloecke.map((b) => {
+    const zahl = b.zeilen.length === 1 ? tr('1 Zeile') : tr('{n} Zeilen', { n: b.zeilen.length });
+    const zeilen = b.zeilen.map((z) => `<li><time>${esc(uhr(z.t))}</time> ${esc(z.text)}</li>`).join('');
+    return `<section class="forge-paket-block"><p><span class="badge">${esc(tr('diktiert'))}</span> ${esc(uhr(b.von))}–${esc(uhr(b.bis))} · ${esc(zahl)}`
+      + `${b.mitschrift ? ` · ${esc(tr('wird noch mitgeschrieben …'))}` : ''}</p><ol>${zeilen}</ol></section>`;
+  }).join('');
   $('fPaketListe').innerHTML = paket.wuensche.map((w) => {
     const marke = w.markierung === 'neu' ? `<span class="badge ok">${esc(tr('neu'))}</span>`
       : w.markierung === 'geaendert' ? `<span class="badge warn">${esc(tr('geändert'))}</span>` : '';
@@ -420,7 +609,7 @@ function zeichnePaket() {
       `<span class="zitat">${esc(tr('Zitat [{zeit}] {sprecher}: „{zitat}“', { zeit: uhr(z.t), sprecher: z.sprecher || tr('Unbekannt'), zitat: z.text }))}</span>`).join('');
     const frage = w.rueckfrage ? `<span class="frage">${esc(tr('Ungeklärt: {frage}', { frage: w.rueckfrage }))}</span>` : '';
     return `<li><span class="satz">${esc(w.satz)}</span> ${herkunft}${marke}${zitate}${frage}</li>`;
-  }).join('') || `<li>${esc(tr('Das Paket ist leer.'))}</li>`;
+  }).join('') || (bloecke.length ? '' : `<li>${esc(tr('Das Paket ist leer.'))}</li>`);
   $('fPaketWarten').hidden = !paket.warten;
   $('fPaketWarten').textContent = tr('+{n} warten auf den nächsten Build', { n: paket.warten });
   $('fPaketBilder').innerHTML = paket.bilder.map((b) =>
@@ -527,6 +716,7 @@ async function hole() {
       // Variante cloud-compliant: Forge gibt es nicht.
       $('fNeu').hidden = false;
       $('fAnheftenBtn').disabled = true;
+      $('fPocBtn').disabled = true;
       $('fMeldung').textContent = err.message;
     }
     return;
@@ -546,6 +736,7 @@ async function hole() {
   try { modus = await api('/api/forge/modus'); } catch (err) { modus = null; }
   zeichneAnheften();
   zeigeStartbefehle();
+  zeigePocRegeln();
   zeichneGespraech();
   zeichnePaket();
   zeichneBilder();
