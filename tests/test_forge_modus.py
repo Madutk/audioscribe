@@ -2809,7 +2809,13 @@ def test_z18_auswertung_bleibt_von_der_analyse_unberuehrt(welt):
     assert [z.get("spur") for z in zeilen][-2:] == [analyse_modul.ART, "forge_nachholen"]
     mit = auswertung.werte_aus(s.ordner)
 
-    assert {k: v for k, v in mit.items() if k != "erstellt"} == {k: v for k, v in ohne.items() if k != "erstellt"}
+    def ohne_uhr(a: dict) -> dict:
+        # ``rahmen.erzeugt`` ist die Wanduhr der Auswertung auf die Sekunde: Fielen die zwei Aufrufe
+        # in verschiedene Sekunden, war der Vergleich rot (CI macOS, 02.12.2026) - sie gehört nicht dazu.
+        return {**a, "rahmen": {k: v for k, v in a["rahmen"].items() if k != "erzeugt"}}
+
+    assert mit["rahmen"]["erzeugt"] and ohne["rahmen"]["erzeugt"]
+    assert ohne_uhr(mit) == ohne_uhr(ohne)
     roh = (s.ordner / DIAGNOSE_DATEI).read_text(encoding="utf-8").splitlines()[-2]
     assert not any(a["text"] in roh for a in ABSAETZE) and "Gruß" not in roh  # kein Wortlaut
 

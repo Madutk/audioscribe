@@ -1256,6 +1256,8 @@ def client(app):
 
     with TestClient(app, base_url=BASIS) as c:
         yield c
+    # Auch nach einem roten Test lebt nichts weiter: Agent, Startbefehl und Forge-Threads enden hier.
+    app.state.forge.beende(timeout=10)
     pruefe_git_aufrufe(app.state.forge)
 
 
