@@ -1,0 +1,114 @@
+/* AudioScribe – Forge (REQ-17): eigenes Fenster. Baut auf den Tokens und Bausteinen aus style.css auf;
+   keine eigenen Farben. */
+
+body.forge { min-height: 100vh; }
+.forge-ort { color: var(--fg-muted); font: 12px/1.4 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.forge-main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--s4); align-items: start;
+              padding: var(--s4) var(--s5) var(--s5); max-width: 1500px; margin: 0 auto; }
+.forge-links { display: grid; gap: var(--s4); min-width: 0; }
+.forge-main:not(:has(#fGespraech:not([hidden]))) { grid-template-columns: minmax(0, 640px); justify-content: center; }
+@media (max-width: 900px) { .forge-main { grid-template-columns: minmax(0, 1fr); padding: var(--s3) 16px var(--s4); } }
+
+.forge .card h2 { font-size: 14px; font-weight: 600; }
+.forge-knoepfe { flex-wrap: wrap; margin-top: var(--s3); }
+.forge-mono, .forge input.forge-mono { font: 13px/1.5 var(--mono); }
+textarea.forge-kurz { min-height: 76px; }
+.forge .field .input-group { margin-bottom: 0; }
+
+/* Startbefehle: Befehlszeile, Adresse, Fundstelle, Streichen */
+.forge-befehl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px var(--s2); align-items: center;
+                padding: var(--s2) 0; border-top: 1px solid var(--border); }
+.forge-befehl:first-child { border-top: 0; padding-top: 0; }
+.forge-befehl .forge-fund { grid-column: 1 / -1; display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
+.forge-befehl .forge-fund input { flex: 1 1 200px; font-size: 12px; padding: 5px 8px; }
+.forge-befehl .forge-fund span { color: var(--fg-faint); font-size: 12px; }
+
+/* Verlauf */
+.forge-gespraech { display: flex; flex-direction: column; min-width: 0; }
+.forge-verlauf { display: flex; flex-direction: column; gap: var(--s3); max-height: 58vh; overflow-y: auto; margin-bottom: var(--s3);
+                 padding-right: 4px; overscroll-behavior: contain; }
+.forge-verlauf:empty::before { content: attr(data-leer); color: var(--fg-faint); font-size: 13px; padding: var(--s3) 0; }
+.forge-nachricht { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); padding: var(--s3); }
+.forge-nachricht > header { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; font-size: 12px; color: var(--fg-muted); }
+.forge-nachricht > header code { font: 12px var(--mono); }
+.forge-du { margin: var(--s2) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-weight: 500; max-height: 11em; overflow-y: auto; }
+.forge-antwort { margin: var(--s2) 0 0; padding: var(--s2) var(--s3); border-left: 3px solid var(--accent); background: var(--surface);
+                 border-radius: 0 var(--radius-sm) var(--radius-sm) 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.forge-zeilen { margin: var(--s2) 0; font: 12px/1.5 var(--mono); color: var(--fg-muted); overflow-wrap: anywhere; }
+.forge-zeilen div.verweigert { color: var(--err); }
+.forge-zeilen div.fehler { color: var(--err); }
+.forge-fakten { margin: var(--s2) 0 0; font-size: 12px; color: var(--fg-muted); overflow-wrap: anywhere; }
+.forge-fakten code { font: 12px var(--mono); color: var(--fg); }
+.forge-grund { margin: var(--s2) 0 0; font-size: 13px; color: var(--warn); }
+.forge-nachricht .row { margin-top: var(--s2); }
+
+/* Standbilder der Sitzung */
+.forge-bilder { margin-bottom: var(--s3); }
+.forge-bildreihe { display: flex; gap: var(--s2); flex-wrap: wrap; margin-top: 6px; }
+.forge-bild { position: relative; width: 112px; padding: 0; min-height: 0; border: 2px solid var(--accent); border-radius: var(--radius-sm);
+              background: var(--surface-2); overflow: hidden; color: var(--fg); display: block; }
+.forge-bild:hover { background: var(--surface-2); }
+.forge-bild img { display: block; width: 100%; height: 64px; object-fit: cover; }
+.forge-bild span { display: block; font-size: 11px; padding: 2px 4px; font-weight: 500; }
+.forge-bild[aria-pressed="false"] { border-color: var(--border); }
+.forge-bild[aria-pressed="false"] img { opacity: .4; filter: grayscale(1); }
+.forge-bild[aria-pressed="false"] span { color: var(--fg-faint); }
+
+/* Play */
+.forge-adresse { display: inline-flex; align-items: center; gap: 6px; font: 13px var(--mono); color: var(--accent); }
+.forge-ausgabe { margin: var(--s3) 0 var(--s2); padding: var(--s3); max-height: 320px; overflow: auto; background: var(--code-bg);
+                 border: 1px solid var(--border); border-radius: var(--radius-sm); font: 12px/1.5 var(--mono); white-space: pre-wrap;
+                 overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: reduce) { .forge .badge.laeuft::before { animation: none; } }
+
+/* Bestandsbild (REQ-18) */
+.forge-bestand { margin: 0 0 var(--s3); padding: var(--s3); border: 1px solid var(--border); border-radius: var(--radius-sm); min-width: 0; }
+.forge-bestand legend { padding: 0 6px; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: var(--s2); }
+.forge-bestand .field:last-of-type { margin-bottom: var(--s2); }
+.forge-geaendert { margin: 4px 0 var(--s2); padding: 0; list-style: none; font: 12px/1.5 var(--mono); color: var(--fg-muted); overflow-wrap: anywhere; }
+.forge-kreuz { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-muted); }
+
+/* Paket waehrend der Vorschau, Kennzeichen „Build“ im Verlauf */
+.forge-paket { margin-bottom: var(--s3); padding: var(--s3); border: 1px dashed var(--accent); border-radius: var(--radius-sm); background: var(--surface-2); }
+.forge-paket-kopf { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+/* Diktat-Block im Paket (REQ-22): der Wortlaut ganz, je Zeile mit Zeit */
+.forge-paket-block { margin: var(--s2) 0; padding: var(--s2) var(--s3); border-left: 3px solid var(--accent); background: var(--surface);
+                     border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.forge-paket-block p { margin: 0 0 4px; font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.forge-paket-block ol { list-style: none; margin: 0; padding: 0; }
+.forge-paket-block li { margin: 0 0 2px; overflow-wrap: anywhere; }
+.forge-paket-block time { font: 12px/1.4 var(--mono); color: var(--fg-muted); }
+.forge-paket-liste { margin: var(--s2) 0; padding-left: 22px; }
+.forge-paket-liste li { margin-bottom: var(--s2); overflow-wrap: anywhere; }
+.forge-paket-liste .satz { font-weight: 500; }
+.forge-paket-liste .zitat { display: block; font-size: 12px; color: var(--fg-muted); }
+.forge-paket-liste .frage { display: block; font-size: 12px; color: var(--warn); }
+.forge-paket-liste .tag { margin-left: 6px; }
+.badge.build { background: var(--accent-soft); color: var(--accent-hover); }
+
+/* Startbefehle hervorheben, wenn die Forge-Zeile des Souffleurs hierher fuehrt (REQ-18, Kriterium 35) */
+.forge-hervor { outline: 2px solid var(--accent); outline-offset: 6px; border-radius: var(--radius-sm); transition: outline-color .3s; }
+
+/* Forge fuer POCs (REQ-21): „Neues POC“, POC-Regeln, Fragen/Ablehnung und Startvorschlag an der Nachricht */
+.forge-poc { margin-top: var(--s4); padding-top: var(--s3); border-top: 1px solid var(--border); }
+.forge-poc h3 { margin: 0 0 var(--s2); font-size: 14px; font-weight: 600; }
+.forge-regeln > summary { display: flex; align-items: center; gap: var(--s2); cursor: pointer; list-style-position: inside; }
+.forge-regeln > summary h2 { display: inline; margin: 0; }
+.forge-regeln[open] > summary { margin-bottom: var(--s3); }
+textarea.forge-regeln-text { min-height: 260px; font: 13px/1.5 var(--mono); }
+.forge-klaerung, .forge-vorschlag { margin: var(--s2) 0 0; padding: var(--s2) var(--s3); border: 1px solid var(--border);
+                                    border-left: 3px solid var(--warn); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--surface); }
+.forge-vorschlag { border-left-color: var(--ok); }
+.forge-klaerung p, .forge-vorschlag p { margin: 0 0 4px; font-size: 13px; }
+.forge-klaerung ol { margin: 0 0 4px; padding-left: 22px; overflow-wrap: anywhere; }
+.forge-vorschlag code { display: block; padding: 4px 8px; background: var(--code-bg); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.forge-vorschlag .forge-fakten { display: block; }
+.forge-klaerung .row, .forge-vorschlag .row { align-items: center; gap: var(--s2); flex-wrap: wrap; }
+
+/* Rueckfrage „POC einrichten?“ beim Anheften eines Ordners ohne Git (REQ-21, Kriterium 6a) */
+.forge-poc-frage { margin: 0 0 var(--s3); padding: var(--s2) var(--s3); border: 1px solid var(--border); border-left: 3px solid var(--warn);
+                   border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--surface); }
+.forge-poc-frage[hidden] { display: none; }
+.forge-poc-frage p { margin: 0 0 var(--s2); font-size: 13px; overflow-wrap: anywhere; }
+.forge-poc-frage .forge-knoepfe { margin-top: 0; }

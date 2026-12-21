@@ -1,0 +1,107 @@
+{
+  "properties": {
+    "befunde": {
+      "items": {
+        "properties": {
+          "art": {
+            "enum": [
+              "widerspruch",
+              "offener_punkt",
+              "frage"
+            ],
+            "type": "string"
+          },
+          "aussage": {
+            "type": "string"
+          },
+          "bild_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bild_zitat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fundstelle_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ki_text": {
+            "maxLength": 240,
+            "type": "string"
+          },
+          "segment_id": {
+            "type": "integer"
+          },
+          "sicherheit": {
+            "enum": [
+              "hoch",
+              "mittel"
+            ],
+            "type": "string"
+          },
+          "suchbegriffe": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "wiki_zitat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "segment_id",
+          "art",
+          "aussage",
+          "fundstelle_id",
+          "wiki_zitat",
+          "ki_text",
+          "sicherheit"
+        ],
+        "type": "object"
+      },
+      "maxItems": 4,
+      "type": "array"
+    },
+    "uebergangen": {
+      "items": {
+        "properties": {
+          "grund": {
+            "enum": [
+              "smalltalk",
+              "organisatorisch",
+              "passt_zum_wiki",
+              "rhetorische_frage",
+              "unverstaendlich"
+            ],
+            "type": "string"
+          },
+          "segment_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "segment_id",
+          "grund"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "befunde",
+    "uebergangen"
+  ],
+  "type": "object"
+}

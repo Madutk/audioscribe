@@ -10,6 +10,8 @@ import re
 from html.parser import HTMLParser
 from pathlib import Path
 
+import pytest
+
 from audioscribe import i18n
 from audioscribe.ui import state
 
@@ -159,14 +161,17 @@ class _Sammler(HTMLParser):
         self.texte.append(_norm(data))
 
 
-def test_statisches_html_ist_uebersetzt():
-    seite = STATIC / "index.html"
+@pytest.mark.parametrize("name", ["index.html", "forge.html"])
+def test_statisches_html_ist_uebersetzt(name):
+    seite = STATIC / name
     en = _js_woerterbuch()
     sammler = _Sammler()
     text = seite.read_text(encoding="utf-8")
     # Nur den Körper - <title> übersetzt i18n.js gesondert.
     sammler.feed(text[text.index("<body") :])
-    fehlend = sorted({t for t in sammler.texte if t not in en})
+    assert sammler.texte, name
+    titel = re.search(r"<title>(.*?)</title>", text, re.S)
+    fehlend = sorted({t for t in [*sammler.texte, _norm(titel.group(1)) if titel else ""] if t and t not in en})
     assert not fehlend, "\n".join(fehlend)
 
 

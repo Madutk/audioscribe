@@ -1,0 +1,25 @@
+## Window (segments to assess)
+
+[7] (00:01:01) Sprecher 1: Wer gibt die großen Rechnungen frei?
+[8] (00:01:07) Unknown: Das macht ab 10.000 Euro die Teamleitung.
+
+## Preceding context (for understanding only, do not assess)
+
+[6] (00:00:40) Ich: Kommen wir zu den Freigaben.
+
+## Wiki excerpts
+
+[F1] wiki/freigaben.md › Grenzen (line 3)
+Rechnungen ab 5.000 Euro gibt die Bereichsleitung frei.
+
+[F2] wiki/index.md (line 1)
+# Einkauf
+
+## Glossary (misrecognition → correct)
+
+- Fak Tura → Faktura
+
+## Agenda (the moderator's preparation – not knowledge, only items to resolve)
+
+- [L1] (offen) Wer gibt Rechnungen frei?
+- [L2] (angesprochen) Aufbewahrung der Belege

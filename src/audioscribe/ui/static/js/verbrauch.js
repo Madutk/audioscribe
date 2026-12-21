@@ -45,11 +45,13 @@ function render(d) {
   const a = d.quellen.analyse.aktuell;
   const w = d.quellen.wiki ? d.quellen.wiki.aktuell : { tokens: 0 };
   const m = d.quellen.mitdenker ? d.quellen.mitdenker.aktuell : { tokens: 0 };
+  const f = d.quellen.forge ? d.quellen.forge.aktuell : { tokens: 0 };
   $('kiVerbrauchZeilen').innerHTML =
     (s.tokens ? zeile(s.aufrufe === 1 ? tr('Souffleur, diese Sitzung (1 Aufruf)') : tr('Souffleur, diese Sitzung ({n} Aufrufe)', { n: ZAHL.format(s.aufrufe) }), s) : '')
     + (m.tokens ? zeile(m.aufrufe === 1 ? tr('Mitdenker, diese Sitzung (1 Aufruf)') : tr('Mitdenker, diese Sitzung ({n} Aufrufe)', { n: ZAHL.format(m.aufrufe) }), m) : '')
     + (a.tokens ? zeile(tr('KI-Analyse, dieser Lauf'), a) : '')
     + (w.tokens ? zeile(tr('Einarbeiten ins Wiki, dieser Lauf'), w) : '')
+    + (f.tokens ? zeile(tr('Forge, dieser Lauf'), f) : '')
     + zeile(tr('Seit Programmstart'), g, 'sum');
   $('kiVerbrauchTeile').textContent =
     tr('Eingabe {ein} · Ausgabe {aus} · Cache gelesen {gelesen} · Cache geschrieben {geschrieben}', {

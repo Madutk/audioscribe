@@ -39,9 +39,11 @@ from audioscribe.pipeline.media import probe_duration
 from audioscribe.projekt import eingang, einstellungen, modell, wiki_ablage
 from audioscribe.projekt.modell import ProjektFehler
 from audioscribe.ui import browse, dialog_nativ, jobs, state
+from audioscribe.ui import forge_modus as forge_modus_modul
 from audioscribe.ui import kontext as kontext_modul
 from audioscribe.ui import sofort as sofort_modul
 from audioscribe.ui.einarbeitung import Warteschlange
+from audioscribe.ui.forge import Forge, haenge_routen_an
 from audioscribe.ui.runner import AnalyseRunner, BatchRunner, LiveRunner
 from audioscribe.verbrauch import QUELLE_MITDENKER, QUELLE_SOUFFLEUR, Zaehler
 
@@ -232,6 +234,8 @@ def create_app():
         # Laufender Agent endet mit dem Server; der Auftrag bleibt "laeuft" und wird beim
         # naechsten Start in derselben Claude-Sitzung fortgesetzt.
         wiki_jobs.beende()
+        # Forge (REQ-17): laufende Kindprozesse (Agent, Startbefehl) enden mit dem Server.
+        forge.beende()
 
     app = FastAPI(title="AudioScribe UI", lifespan=_lebenszyklus)
     app.state.wiki_jobs = wiki_jobs
@@ -239,6 +243,32 @@ def create_app():
     analyse = AnalyseRunner(zaehler=zaehler)
     live = LiveRunner()
     kontext = kontext_modul.Kontext()
+    # Forge (REQ-17, ui/forge.py): eigener Zustand, eigene Sperre. Von der Live-Sitzung liest es
+    # nur den Ordner der laufenden Sitzung (Standbilder).
+    # Forge-Modus (REQ-18, ui/forge_modus.py): Die Wünsche liegen in einem eigenen Speicher mit
+    # eigener Sperre - der Souffleur legt dort ab und liest dort das Bestandsbild, Forge ruft er nie.
+    from audioscribe.souffleur.wuensche import Speicher as WunschSpeicher
+
+    wunsch_speicher = WunschSpeicher()
+    forge = Forge(
+        state.state_path().parent / "forge",
+        zaehler=zaehler,
+        live_sitzung=lambda: live.session_dir() if live.laeuft() else None,
+        starten=not variante.aktiv(),
+        on_bestand=wunsch_speicher.setze_bestandsbild,
+    )
+    app.state.forge = forge
+    modus = forge_modus_modul.ForgeModus(
+        forge,
+        wunsch_speicher,
+        laeuft=live.laeuft,
+        souffleur=live.souffleur,
+        segment=live.segment,
+        pausiert=live.pausiert,
+    )
+    app.state.forge_modus = modus
+    haenge_routen_an(app, forge, modus)
+    forge_modus_modul.haenge_routen_an(app, modus)
     # Verknuepfung "Sofort aufnehmen" (ui/sofort.py): Stand des automatischen Starts fuer die
     # Live-Ansicht - laeuft | gestartet | fehler; None, sobald der Nutzer selbst handelt.
     sofort: dict = {"status": None, "fehler": None}
@@ -248,8 +278,10 @@ def create_app():
         """cloud-compliant: die KI-Analyse (Claude Agent SDK) ist nicht erreichbar. Die Liste der
         Sitzungen (``sources``) bleibt - die Nachbereitung legt damit ohne KI ins Wiki ab."""
         pfad = request.url.path
-        gesperrt = (pfad.startswith("/api/agent/") and pfad != "/api/agent/sources") or pfad.startswith(
-            ("/api/wiki/einarbeiten", "/api/wiki/einarbeitung")
+        gesperrt = (
+            (pfad.startswith("/api/agent/") and pfad != "/api/agent/sources")
+            or pfad.startswith(("/api/wiki/einarbeiten", "/api/wiki/einarbeitung", "/api/forge/"))
+            or pfad == "/forge"  # Forge (REQ-17) braucht Claude - in cloud-compliant gibt es es nicht
         )
         if variante.aktiv() and gesperrt:
             return JSONResponse({"detail": variante.hinweis_analyse()}, status_code=404)
@@ -435,6 +467,9 @@ def create_app():
         # Testmodus (FR-64): Transkriptdatei oder Sitzungsordner; leer = echte Aufnahme.
         replay_transcript: str = ""
         replay_speed: float = 1.0
+        # Forge-Modus (REQ-18): Die Oberfläche verlangt ihn, wenn ihr Schalter an ist. Maßgeblich
+        # ist der Zustand des Servers; hier wird nur abgelehnt, was er nicht erfüllen kann.
+        forge: bool = False
 
     class StateIn(BaseModel):
         input_dir: str | None = None
@@ -524,6 +559,11 @@ def create_app():
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
         return inject_theme((_STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+
+    @app.get("/forge", response_class=HTMLResponse)
+    def forge_seite() -> str:
+        """Forge (REQ-17): eigenes Browserfenster neben der Hauptoberflaeche."""
+        return inject_theme((_STATIC_DIR / "forge.html").read_text(encoding="utf-8"))
 
     # Nur Stylesheets und Skripte aus static/ (samt js/, css/) - kein Verzeichnis-Mount, und
     # der aufgeloeste Pfad muss unter static/ bleiben. no-cache: der Browser fragt per ETag
@@ -1590,6 +1630,9 @@ def create_app():
         from audioscribe.souffleur.ki import BACKEND_CLAUDE, make_ki
         from audioscribe.souffleur.konfig import lade_konfig
 
+        # Forge-Modus (REQ-18): Mit dem Start enden die Wünsche der vorigen Sitzung (außer bei der
+        # Wiederaufnahme derselben); ``None`` heißt: diese Sitzung sammelt nicht.
+        wuensche = modus.sitzung_beginnt(forge=opts.forge_modus, resume_dir=opts.resume_dir)
         speed = opts.replay_speed if opts.replay_transcript is not None else 1.0
         konfig = lade_konfig(state.load_state(), projekt=_projekt(), speed=speed)
         leitfaden = None
@@ -1621,8 +1664,27 @@ def create_app():
                 log=live._append,
                 on_verbrauch=lambda verbrauch: zaehler.buche(QUELLE_MITDENKER, verbrauch),
             )
+        # Die Analyse auf „Build“ (REQ-18) läuft neben dem Abgleich in einem anderen Thread: Mit
+        # Claude bekommt sie wie der Mitdenker einen eigenen Dienst - ihr Verbrauch zählt beim
+        # Souffleur. Attrappe und lokale KI halten keinen Zustand je Aufruf; dort genügt der eine.
+        forge_ki = None
+        if wuensche is not None and ki is not None and ki.backend == BACKEND_CLAUDE:
+            forge_ki, _ = make_ki(
+                konfig.backend,
+                konfig.modell,
+                cache_dir=settings.cache_dir,
+                log=live._append,
+                on_verbrauch=lambda verbrauch: zaehler.buche(QUELLE_SOUFFLEUR, verbrauch),
+            )
         return Souffleur(
-            konfig, ki=ki, ki_status=ki_status, log=live._append, leitfaden=leitfaden, mitdenk_ki=mitdenk_ki
+            konfig,
+            ki=ki,
+            ki_status=ki_status,
+            log=live._append,
+            leitfaden=leitfaden,
+            mitdenk_ki=mitdenk_ki,
+            forge=wuensche,
+            forge_ki=forge_ki,
         )
 
     def _leitfaden_pfad(roh: str) -> Path | None:
@@ -1643,15 +1705,23 @@ def create_app():
     @app.post("/api/live/start")
     def api_live_start(body: LiveStartIn):
         sofort.update(status=None, fehler=None)  # der Nutzer startet selbst - kein Hinweis mehr
-        return _starte_live(body)
+        if body.forge:
+            # Der Forge-Stand wird auch in cloud-compliant geladen und ist kein Signal - die Variante
+            # wird direkt gefragt (REQ-18, Kriterium 4).
+            if variante.aktiv():
+                raise HTTPException(409, variante.hinweis_analyse())
+            if not modus.an:
+                raise HTTPException(409, tr("Der Forge-Modus ist nicht eingeschaltet."))
+        return _starte_live(body, forge=modus.an)
 
-    def _starte_live(body: LiveStartIn):
+    def _starte_live(body: LiveStartIn, *, forge: bool = False):
         """Live-Sitzung starten - fuer den Knopf in der Oberflaeche und den automatischen Start
-        der Verknuepfung "Sofort aufnehmen"."""
+        der Verknuepfung "Sofort aufnehmen". ``forge``: die Sitzung laeuft im Forge-Modus (REQ-18);
+        "Sofort aufnehmen" startet immer ohne."""
         if body.replay_transcript.strip():
             if body.resume.strip():
                 raise HTTPException(400, tr("Fortsetzen geht nur mit einer Aufnahme, nicht im Testmodus."))
-            return _live_start_replay(body)
+            return _live_start_replay(body, forge=forge)
         if body.device not in jobs.DEVICES:
             raise HTTPException(400, tr("Unbekanntes Geraet: {geraet}", geraet=body.device))
         if body.sensitivity not in jobs.SENSITIVITIES:
@@ -1698,6 +1768,7 @@ def create_app():
             raum=body.raum,
             refine=body.refine,
             refine_model=body.refine_model,
+            forge_modus=forge,
         )
         # Bei Fensterwahl den zuletzt gemerkten Monitor stehen lassen.
         gemerkt = {"live_monitor": str(body.monitor)} if body.monitor else {}
@@ -1834,6 +1905,7 @@ def create_app():
             device=saved.get("live_device", settings.device),
             refine=bool(saved.get("live_refine", True)) and (ordner / "audio").is_dir(),
             refine_model=saved.get("live_refine_model", settings.whisper_model),
+            forge_modus=modus.an,  # der Abschluss derselben Sitzung behält Modus und Wünsche
         )
         try:
             live.reset()
@@ -1878,7 +1950,7 @@ def create_app():
         journal.schreibe_status(ordner, status=journal.VERWORFEN)
         return JSONResponse({"ok": True})
 
-    def _live_start_replay(body: LiveStartIn):
+    def _live_start_replay(body: LiveStartIn, *, forge: bool = False):
         """Testmodus (FR-64): Transkript abspielen - ohne Geraete, ohne Nachschaerfen."""
         from audioscribe.live.replay_transkript import finde_transkript
 
@@ -1905,6 +1977,7 @@ def create_app():
             titel=body.titel.strip()[:120],
             art=_art(body.art),
             leitfaden=_leitfaden_pfad(body.leitfaden),
+            forge_modus=forge,
         )
         state.save_state(
             {"live_source": "transcript", "replay_transcript": str(quelle), "replay_speed": f"{body.replay_speed:g}"}
@@ -2140,6 +2213,10 @@ def create_app():
             snap["wiki_ablage"] = wiki_ablage.letzte_ablage(Path(snap["dir"]), p if im_projekt else None)
         if sofort["status"]:
             snap["sofort"] = dict(sofort)
+        # Forge-Modus (REQ-18): Schalter, Zeile im Souffleur, Vorschau. In cloud-compliant kein Block.
+        block = modus.status()
+        if block is not None:
+            snap["forge_modus"] = block
         return JSONResponse(snap)
 
     @app.post("/api/live/pause")

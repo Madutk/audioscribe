@@ -55,6 +55,7 @@ export async function api(path, opts) {
   if (!res.ok) {
     const err = new Error((data && data.detail) || res.statusText);
     err.status = res.status;
+    err.data = data;  // was die Antwort sonst noch sagt (z. B. eine Rueckfrage des Forge-Modus)
     throw err;
   }
   return data;
